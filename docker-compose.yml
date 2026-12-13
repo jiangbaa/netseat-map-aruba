@@ -8,7 +8,7 @@ services:
       POSTGRES_USER: netseat
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-netseat_secret}
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
@@ -38,7 +38,7 @@ services:
       PALO_ALTO_HOST: ${PALO_ALTO_HOST:-}
       PALO_ALTO_API_KEY: ${PALO_ALTO_API_KEY:-}
     ports:
-      - "8000:8000"
+      - "${APP_PORT:-8006}:8000"
     volumes:
       - ./templates/devices_inventory.example.yaml:/app/devices_inventory.yaml:ro
 
