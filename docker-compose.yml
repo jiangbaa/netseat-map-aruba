@@ -1,0 +1,46 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: netseat-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: netseat_db
+      POSTGRES_USER: netseat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-netseat_secret}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./db/seed.sql:/docker-entrypoint-initdb.d/02_seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U netseat -d netseat_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: netseat-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DISCOVERY_MODE: ${DISCOVERY_MODE:-mock}
+      SCAN_INTERVAL_SECONDS: ${SCAN_INTERVAL_SECONDS:-300}
+      DATABASE_URL: postgresql://netseat:${POSTGRES_PASSWORD:-netseat_secret}@postgres:5432/netseat_db
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      SWITCH_SSH_USERNAME: ${SWITCH_SSH_USERNAME:-}
+      SWITCH_SSH_PASSWORD: ${SWITCH_SSH_PASSWORD:-}
+      PALO_ALTO_HOST: ${PALO_ALTO_HOST:-}
+      PALO_ALTO_API_KEY: ${PALO_ALTO_API_KEY:-}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./templates/devices_inventory.example.yaml:/app/devices_inventory.yaml:ro
+
+volumes:
+  pgdata:
