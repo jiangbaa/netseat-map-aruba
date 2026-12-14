@@ -817,11 +817,111 @@ def build_seed_dataset() -> dict[str, list[dict[str, Any]]]:
         ]
     )
 
+    # 為每台基礎網路設備與伺服器補上通用範例序號、購買日期與維護合約到期日
+    today = datetime.now(timezone.utc).date()
+    contract_offsets = {
+        "FW-EDGE-01": (-12, "範例資安維護商 A", "MA-FW-2024-01", "2023-06-15"),
+        "SW-CORE-01": (24, "範例網路維運商 B", "MA-SW-2024-02", "2023-08-01"),
+        "SRV-DIR-01": (45, "範例系統整合商 C", "MA-SRV-2024-03", "2023-10-10"),
+        "SRV-NMS-01": (210, "範例系統整合商 C", "MA-SRV-2025-04", "2024-03-20"),
+        "SRV-LOG-01": (285, "範例系統整合商 C", "MA-SRV-2025-05", "2024-05-12"),
+        "SW-ACC-A1": (360, "範例網路維運商 B", "MA-SW-2025-06", "2024-07-01"),
+        "SW-ACC-B1": (410, "範例網路維運商 B", "MA-SW-2025-07", "2024-07-01"),
+    }
+    for d_idx, dev in enumerate(devices, start=1):
+        sid = dev["switch_id"]
+        days_left, m_vendor, m_no, p_date = contract_offsets.get(
+            sid, (300 + d_idx * 15, "範例硬體維護商 B", f"MA-DEV-2025-{d_idx:02d}", "2024-09-01")
+        )
+        m_exp = (today + timedelta(days=days_left)).isoformat()
+        w_exp = (today + timedelta(days=max(days_left, 180))).isoformat()
+        dev["serial_number"] = f"SN-DEMO-{sid.replace('-', '')}-{1000 + d_idx}"
+        dev["asset_tag"] = f"IT-INFRA-{d_idx:04d}"
+        dev["purchase_date"] = p_date
+        dev["warranty_expiry"] = w_exp
+        dev["maintenance_vendor"] = m_vendor
+        dev["maintenance_contract_no"] = m_no
+        dev["maintenance_expiry"] = m_exp
+
+    # 建立 Client 端電腦資產清單（型號、序號、CPU、RAM、HDD/SSD 與硬碟 S.M.A.R.T. 健康度）
+    client_assets: list[dict[str, Any]] = []
+    pc_profiles = [
+        ("Business Desktop Pro", "Desktop-M700", "Intel Core i5-13500", 14, 16, "512GB NVMe SSD", "NVMe M.2 512GB", "NVMe SSD", "Windows 11 Pro 24H2"),
+        ("Workstation Tower", "Workstation-W300", "Intel Core i7-13700", 16, 32, "1TB NVMe SSD", "NVMe PCIe4 1TB", "NVMe SSD", "Windows 11 Pro 24H2"),
+        ("Enterprise Laptop", "Book-E14 Gen5", "Intel Core i5-1340P", 12, 16, "512GB NVMe SSD", "NVMe M.2 512GB", "NVMe SSD", "Windows 11 Pro 24H2"),
+        ("Standard Office PC", "Desktop-S500", "Intel Core i5-12400", 6, 16, "512GB SATA SSD + 1TB HDD", "SATA SSD 512GB / 1TB HDD", "SATA SSD", "Windows 11 Pro 23H2"),
+    ]
+    binding_by_seat = {
+        (b["switch_id"], b["switch_port"]): b for b in active_bindings
+    }
+    emp_by_seat = {e["seat_id"]: e for e in employees}
+    c_idx = 1
+    for seat in seats:
+        emp = emp_by_seat.get(seat["seat_id"])
+        if not emp:
+            continue
+        pp = next((p for p in patch_panels if p["jack_id"] == seat["jack_id"]), None)
+        bnd = binding_by_seat.get((pp["switch_id"], pp["switch_port"])) if pp else None
+        prof = pc_profiles[(c_idx - 1) % len(pc_profiles)]
+        mfr, mdl, cpu, cores, ram, stor, d_mdl, d_type, os_n = prof
+
+        # 預置 1 台硬碟危險 (Critical) 與 2 台硬碟預警 (Warning) 方便驗證硬碟健康度監控
+        if seat["seat_id"] == "A-S04":
+            d_st, d_pct, d_temp, d_bad, d_hrs = "critical", 18, 56, 14, 24820
+            d_det = "SMART 危險預警：剩餘壽命僅 18%、偵測到 14 個重映射磁區且溫度偏高，建議立即備份並更換硬碟"
+        elif seat["seat_id"] in ("A-S08", "B-S05"):
+            d_st, d_pct, d_temp, d_bad, d_hrs = "warning", 42, 51, 3, 18450
+            d_det = "SMART 注意預警：硬碟磨損率升高（剩餘 42%）且有 3 筆讀寫重試錯誤，建議排程預防性更換"
+        else:
+            d_st = "healthy"
+            d_pct = max(78, 99 - (c_idx % 14))
+            d_temp = 33 + (c_idx % 9)
+            d_bad = 0
+            d_hrs = 2400 + c_idx * 410
+            d_det = "SMART 狀態正常 (Healthy)"
+
+        asset_id = f"PC-{seat['seat_id']}"
+        client_assets.append(
+            {
+                "asset_id": asset_id,
+                "hostname": (bnd.get("dhcp_hostname") if bnd and bnd.get("dhcp_hostname") else asset_id),
+                "seat_id": seat["seat_id"],
+                "floor": seat["floor"],
+                "emp_name": emp["name"],
+                "dept": emp["dept"],
+                "mac_address": seat["expected_mac"],
+                "ip_address": bnd.get("ip_address") if bnd else None,
+                "manufacturer": mfr,
+                "model": mdl,
+                "serial_number": f"PC-SN-{20240000 + c_idx}",
+                "asset_tag": f"IT-PC-{c_idx:04d}",
+                "os_name": os_n,
+                "cpu_model": cpu,
+                "cpu_cores": cores,
+                "ram_gb": ram,
+                "storage_summary": stor,
+                "disk_model": d_mdl,
+                "disk_type": d_type,
+                "disk_health_status": d_st,
+                "disk_health_pct": d_pct,
+                "disk_temp_c": d_temp,
+                "disk_bad_sectors": d_bad,
+                "disk_power_on_hours": d_hrs,
+                "disk_detail": d_det,
+                "purchase_date": "2023-05-15" if d_st != "healthy" else "2024-04-10",
+                "warranty_expiry": "2026-05-15" if d_st != "healthy" else "2027-04-10",
+                "report_source": "powershell_gpo" if c_idx % 2 == 1 else "zabbix_agent2",
+                "last_reported_at": _iso_offset(c_idx * 2),
+            }
+        )
+        c_idx += 1
+
     system_settings = [
         {"setting_key": "auto_block_rogue", "setting_value": "false", "updated_at": now},
         {"setting_key": "quarantine_vlan", "setting_value": "999", "updated_at": now},
         {"setting_key": "traffic_warn_pct", "setting_value": "75", "updated_at": now},
         {"setting_key": "packet_loss_warn_pct", "setting_value": "0.5", "updated_at": now},
+        {"setting_key": "contract_warn_days", "setting_value": "60", "updated_at": now},
         {"setting_key": "graylog_enabled", "setting_value": "true", "updated_at": now},
         {"setting_key": "zabbix_enabled", "setting_value": "true", "updated_at": now},
     ]
@@ -832,6 +932,7 @@ def build_seed_dataset() -> dict[str, list[dict[str, Any]]]:
         "patch_panels": patch_panels,
         "seats": seats,
         "employees": employees,
+        "client_assets": client_assets,
         "active_bindings": active_bindings,
         "device_history": device_history,
         "audit_logs": audit_logs,
@@ -866,6 +967,7 @@ def generate_postgres_seed_sql() -> str:
         "patch_panels": "(jack_id)",
         "seats": "(seat_id)",
         "employees": "(emp_id)",
+        "client_assets": "(asset_id)",
         "active_bindings": "(switch_id, switch_port)",
         "system_settings": "(setting_key)",
     }
@@ -875,6 +977,7 @@ def generate_postgres_seed_sql() -> str:
         "patch_panels",
         "seats",
         "employees",
+        "client_assets",
         "active_bindings",
         "device_history",
         "audit_logs",

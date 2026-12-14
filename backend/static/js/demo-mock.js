@@ -152,6 +152,87 @@
       setPort(ad.sw, '1/1/44', { port_description: `${ad.tag}-JP01 / 事務機專線`, mac_address: `02:00:5e:88:0${aIdx + 1}:44`, mac_vendor: 'Printer', ip_address: `10.0.40.${21 + aIdx}`, dhcp_hostname: `PRN-${ad.tag}`, vlan: 40, port_status: 'up', speed_mbps: '1000M', rx_mbps: 2.4, tx_mbps: 0.9, utilization_pct: 0.3, lldp_device_type: 'Printer', lldp_neighbor: `Network-Printer (${ad.floor})` });
     });
 
+    const dateOffset = (days) => {
+      const dt = new Date(Date.now() + days * 86400000);
+      return dt.toISOString().slice(0, 10);
+    };
+
+    const contractOffsets = {
+      'FW-EDGE-01': [-12, '範例資安維護商 A', 'MA-FW-2024-01', '2023-06-15'],
+      'SW-CORE-01': [24, '範例網路維運商 B', 'MA-SW-2024-02', '2023-08-01'],
+      'SRV-DIR-01': [45, '範例系統整合商 C', 'MA-SRV-2024-03', '2023-10-10'],
+      'SRV-NMS-01': [210, '範例系統整合商 C', 'MA-SRV-2025-04', '2024-03-20'],
+      'SRV-LOG-01': [285, '範例系統整合商 C', 'MA-SRV-2025-05', '2024-05-12'],
+      'SW-ACC-A1': [360, '範例網路維運商 B', 'MA-SW-2025-06', '2024-07-01'],
+      'SW-ACC-B1': [410, '範例網路維運商 B', 'MA-SW-2025-07', '2024-07-01'],
+    };
+    devices.forEach((dev, idx) => {
+      const dIdx = idx + 1;
+      const [daysLeft, mVendor, mNo, pDate] = contractOffsets[dev.switch_id] || [300 + dIdx * 15, '範例硬體維護商 B', `MA-DEV-2025-${String(dIdx).padStart(2, '0')}`, '2024-09-01'];
+      dev.serial_number = `SN-DEMO-${dev.switch_id.replace(/-/g, '')}-${1000 + dIdx}`;
+      dev.asset_tag = `IT-INFRA-${String(dIdx).padStart(4, '0')}`;
+      dev.purchase_date = pDate;
+      dev.warranty_expiry = dateOffset(Math.max(daysLeft, 180));
+      dev.maintenance_vendor = mVendor;
+      dev.maintenance_contract_no = mNo;
+      dev.maintenance_expiry = dateOffset(daysLeft);
+    });
+
+    const pcProfiles = [
+      ['Business Desktop Pro', 'Desktop-M700', 'Intel Core i5-13500', 14, 16, '512GB NVMe SSD', 'NVMe M.2 512GB', 'NVMe SSD', 'Windows 11 Pro 24H2'],
+      ['Workstation Tower', 'Workstation-W300', 'Intel Core i7-13700', 16, 32, '1TB NVMe SSD', 'NVMe PCIe4 1TB', 'NVMe SSD', 'Windows 11 Pro 24H2'],
+      ['Enterprise Laptop', 'Book-E14 Gen5', 'Intel Core i5-1340P', 12, 16, '512GB NVMe SSD', 'NVMe M.2 512GB', 'NVMe SSD', 'Windows 11 Pro 24H2'],
+      ['Standard Office PC', 'Desktop-S500', 'Intel Core i5-12400', 6, 16, '512GB SATA SSD + 1TB HDD', 'SATA SSD 512GB / 1TB HDD', 'SATA SSD', 'Windows 11 Pro 23H2'],
+    ];
+    const clientAssets = [];
+    let cIdx = 1;
+    seats.forEach(s => {
+      if (!s.emp_name) return;
+      const bnd = bindings.find(b => b.switch_id === s.switch_id && b.switch_port === s.switch_port);
+      const [mfr, mdl, cpu, cores, ram, stor, dMdl, dType, osName] = pcProfiles[(cIdx - 1) % pcProfiles.length];
+      let dSt = 'healthy', dPct = Math.max(78, 99 - (cIdx % 14)), dTemp = 33 + (cIdx % 9), dBad = 0, dHrs = 2400 + cIdx * 410, dDet = 'SMART 狀態正常 (Healthy)';
+      if (s.seat_id === 'A-S04') {
+        dSt = 'critical'; dPct = 18; dTemp = 56; dBad = 14; dHrs = 24820;
+        dDet = 'SMART 危險預警：剩餘壽命僅 18%、偵測到 14 個重映射磁區且溫度偏高，建議立即備份並更換硬碟';
+      } else if (s.seat_id === 'A-S08' || s.seat_id === 'B-S05') {
+        dSt = 'warning'; dPct = 42; dTemp = 51; dBad = 3; dHrs = 18450;
+        dDet = 'SMART 注意預警：硬碟磨損率升高（剩餘 42%）且有 3 筆讀寫重試錯誤，建議排程預防性更換';
+      }
+      const assetId = `PC-${s.seat_id}`;
+      clientAssets.push({
+        asset_id: assetId,
+        hostname: (bnd && bnd.dhcp_hostname) ? bnd.dhcp_hostname : assetId,
+        seat_id: s.seat_id,
+        floor: s.floor,
+        emp_name: s.emp_name,
+        dept: s.dept,
+        mac_address: s.expected_mac,
+        ip_address: bnd ? bnd.ip_address : null,
+        manufacturer: mfr,
+        model: mdl,
+        serial_number: `PC-SN-${20240000 + cIdx}`,
+        asset_tag: `IT-PC-${String(cIdx).padStart(4, '0')}`,
+        os_name: osName,
+        cpu_model: cpu,
+        cpu_cores: cores,
+        ram_gb: ram,
+        storage_summary: stor,
+        disk_model: dMdl,
+        disk_type: dType,
+        disk_health_status: dSt,
+        disk_health_pct: dPct,
+        disk_temp_c: dTemp,
+        disk_bad_sectors: dBad,
+        disk_power_on_hours: dHrs,
+        disk_detail: dDet,
+        purchase_date: dSt !== 'healthy' ? '2023-05-15' : '2024-04-10',
+        warranty_expiry: dSt !== 'healthy' ? '2026-05-15' : '2027-04-10',
+        report_source: cIdx % 2 === 1 ? 'powershell_gpo' : 'zabbix_agent2',
+        last_reported_at: nowIso(cIdx * 2),
+      });
+      cIdx++;
+    });
+
     const history = [
       { history_id: 4, event_type: 'rogue_detected', seat_id: 'B-S07', switch_id: 'SW-ACC-B1', switch_port: '1/1/7', mac_address: 'c8:2a:14:00:02:07', ip_address: '10.0.20.187', old_value: '02:00:5e:02:07:a1', new_value: 'c8:2a:14:00:02:07', detail: '範例區域 B 座位 B-S07 偵測到未授權小型交換器接入', created_at: nowIso(15) },
       { history_id: 3, event_type: 'rogue_detected', seat_id: 'A-S03', switch_id: 'SW-ACC-A1', switch_port: '1/1/3', mac_address: '02:de:ad:be:01:03', ip_address: '10.0.10.183', old_value: '02:00:5e:01:03:a1', new_value: '02:de:ad:be:01:03', detail: '範例區域 A 座位 A-S03 偵測到未登錄終端裝置 MAC', created_at: nowIso(35) },
@@ -165,12 +246,30 @@
       { log_id: 1, event_type: 'rogue_alert', operator: 'scheduler', target_ref: 'SW-ACC-B1:1/1/7', detail: '資安告警：座位 B-S07 偵測到未授權裝置接入', severity: 'critical', graylog_sent: true, created_at: nowIso(15) },
     ];
 
-    const settings = { auto_block_rogue: false, quarantine_vlan: 999, traffic_warn_pct: 75, packet_loss_warn_pct: 0.5, graylog_enabled: true, zabbix_enabled: true };
+    const settings = { auto_block_rogue: false, quarantine_vlan: 999, traffic_warn_pct: 75, packet_loss_warn_pct: 0.5, contract_warn_days: 60, graylog_enabled: true, zabbix_enabled: true };
 
-    return { floors, devices, bindings, seats, history, logs, settings };
+    return { floors, devices, bindings, seats, clientAssets, history, logs, settings };
   }
 
   let store = createInitialStore();
+
+  function enrichInfraContract(dev) {
+    const warnDays = Number(store.settings.contract_warn_days || 60);
+    const expStr = dev.maintenance_expiry;
+    let daysUntil = null;
+    let status = 'unset';
+    if (expStr) {
+      const todayMs = Date.parse(new Date().toISOString().slice(0, 10) + 'T00:00:00Z');
+      const expMs = Date.parse(expStr + 'T00:00:00Z');
+      if (!Number.isNaN(expMs)) {
+        daysUntil = Math.round((expMs - todayMs) / 86400000);
+        if (daysUntil < 0) status = 'expired';
+        else if (daysUntil <= warnDays) status = 'expiring_soon';
+        else status = 'active';
+      }
+    }
+    return { ...dev, days_until_expiry: daysUntil, maintenance_status: status };
+  }
 
   function addLog(event_type, operator, target_ref, detail, severity = 'info') {
     store.logs.unshift({ log_id: Date.now(), event_type, operator, target_ref, detail, severity, graylog_sent: false, created_at: nowIso(0) });
@@ -492,6 +591,113 @@
       return { sent: false, transport: 'static_demo_preview', endpoint: 'GitHub Pages 靜態展示模式（部署 Docker 後可轉發至 GELF 伺服器）' };
     }
 
+    // Module 6: Infra Assets & Maintenance Contracts
+    if (cleanPath === '/api/assets/infra' && method === 'GET') {
+      const warnDays = Number(store.settings.contract_warn_days || 60);
+      const items = store.devices.map(enrichInfraContract).sort((a, b) => {
+        const rank = { expired: 0, expiring_soon: 1, active: 2, unset: 3 };
+        const ra = rank[a.maintenance_status] ?? 9;
+        const rb = rank[b.maintenance_status] ?? 9;
+        if (ra !== rb) return ra - rb;
+        return (a.days_until_expiry ?? 99999) - (b.days_until_expiry ?? 99999);
+      });
+      return {
+        summary: {
+          total: items.length,
+          expired: items.filter(x => x.maintenance_status === 'expired').length,
+          expiring_soon: items.filter(x => x.maintenance_status === 'expiring_soon').length,
+          active: items.filter(x => x.maintenance_status === 'active').length,
+          warn_days: warnDays,
+        },
+        items,
+      };
+    }
+
+    const infraPatchMatch = cleanPath.match(/^\/api\/assets\/infra\/([^/]+)$/);
+    if (infraPatchMatch && method === 'PATCH') {
+      const id = decodeURIComponent(infraPatchMatch[1]);
+      const dev = store.devices.find(d => d.switch_id === id);
+      if (!dev) throw new Error('找不到指定設備');
+      const fields = ['serial_number', 'asset_tag', 'purchase_date', 'warranty_expiry', 'maintenance_vendor', 'maintenance_contract_no', 'maintenance_expiry'];
+      fields.forEach(k => { if (body[k] !== undefined) dev[k] = body[k]; });
+      addLog('infra_asset_update', 'demo-user', id, `更新設備資產與合約資訊（序號 ${dev.serial_number || '—'} / 維護到期 ${dev.maintenance_expiry || '—'}）`);
+      return enrichInfraContract(dev);
+    }
+
+    if (cleanPath === '/api/assets/contracts/notify' && method === 'POST') {
+      const warnDays = Number(store.settings.contract_warn_days || 60);
+      const alerts = store.devices.map(enrichInfraContract).filter(x => x.maintenance_status === 'expired' || x.maintenance_status === 'expiring_soon');
+      const expiredCnt = alerts.filter(x => x.maintenance_status === 'expired').length;
+      const soonCnt = alerts.filter(x => x.maintenance_status === 'expiring_soon').length;
+      const msg = `[靜態展示] 維護合約巡檢完成：共 ${alerts.length} 台需關注（已過期 ${expiredCnt} 台、${warnDays} 天內到期 ${soonCnt} 台），已寫入稽核告警紀錄`;
+      addLog('contract_expiry_alert', 'demo-user', 'INFRA-CONTRACTS', msg, expiredCnt > 0 ? 'critical' : soonCnt > 0 ? 'warning' : 'info');
+      return { status: 'ok', notified_count: alerts.length, message: msg, alerts };
+    }
+
+    // Module 6: Client Hardware Inventory & SMART Disk Health
+    if (cleanPath === '/api/clients' && method === 'GET') {
+      const rank = { critical: 0, warning: 1, healthy: 2, unknown: 3 };
+      const items = [...store.clientAssets].sort((a, b) => {
+        const ra = rank[a.disk_health_status] ?? 9;
+        const rb = rank[b.disk_health_status] ?? 9;
+        if (ra !== rb) return ra - rb;
+        return (a.disk_health_pct ?? 999) - (b.disk_health_pct ?? 999);
+      });
+      return {
+        summary: {
+          total: items.length,
+          healthy: items.filter(x => x.disk_health_status === 'healthy').length,
+          warning: items.filter(x => x.disk_health_status === 'warning').length,
+          critical: items.filter(x => x.disk_health_status === 'critical').length,
+        },
+        items,
+      };
+    }
+
+    if (cleanPath === '/api/clients/report' && method === 'POST') {
+      const macNorm = body.mac_address ? String(body.mac_address).trim().toLowerCase().replace(/-/g, ':') : null;
+      const matchedSeat = macNorm ? store.seats.find(s => (s.expected_mac || '').toLowerCase() === macNorm) : null;
+      const assetId = body.asset_id || (matchedSeat ? `PC-${matchedSeat.seat_id}` : `PC-${body.hostname}`);
+      const existing = store.clientAssets.find(c => c.asset_id === assetId || c.hostname === body.hostname);
+      const record = {
+        asset_id: assetId,
+        hostname: body.hostname,
+        seat_id: body.seat_id || (matchedSeat ? matchedSeat.seat_id : null),
+        floor: matchedSeat ? matchedSeat.floor : null,
+        emp_name: matchedSeat ? matchedSeat.emp_name : null,
+        dept: matchedSeat ? matchedSeat.dept : null,
+        mac_address: macNorm,
+        ip_address: body.ip_address || null,
+        manufacturer: body.manufacturer || null,
+        model: body.model || null,
+        serial_number: body.serial_number || null,
+        asset_tag: body.asset_tag || assetId,
+        os_name: body.os_name || null,
+        cpu_model: body.cpu_model || null,
+        cpu_cores: body.cpu_cores || null,
+        ram_gb: body.ram_gb || null,
+        storage_summary: body.storage_summary || null,
+        disk_model: body.disk_model || null,
+        disk_type: body.disk_type || null,
+        disk_health_status: body.disk_health_status || 'healthy',
+        disk_health_pct: body.disk_health_pct ?? 100,
+        disk_temp_c: body.disk_temp_c ?? null,
+        disk_bad_sectors: body.disk_bad_sectors ?? 0,
+        disk_power_on_hours: body.disk_power_on_hours ?? 0,
+        disk_detail: body.disk_detail || 'SMART 狀態正常',
+        purchase_date: body.purchase_date || null,
+        warranty_expiry: body.warranty_expiry || null,
+        report_source: body.report_source || 'powershell_gpo',
+        last_reported_at: nowIso(0),
+      };
+      if (existing) Object.assign(existing, record);
+      else store.clientAssets.push(record);
+      if (record.disk_health_status === 'critical' || record.disk_health_status === 'warning') {
+        addLog('disk_health_alert', 'client-agent', record.hostname, `Client 硬碟健康度告警 (${record.disk_health_status.toUpperCase()} / ${record.disk_health_pct}%)`, record.disk_health_status === 'critical' ? 'critical' : 'warning');
+      }
+      return { status: 'ok', asset: record };
+    }
+
     throw new Error(`Unsupported static demo route: ${method} ${cleanPath}`);
   }
 
@@ -509,6 +715,8 @@
     exportCsv(kind) {
       if (kind === 'audit') downloadCsv(store.seats.map(joinSeat), ['floor', 'seat_id', 'zone', 'emp_name', 'dept', 'ext_number', 'jack_id', 'switch_id', 'switch_port', 'port_status', 'vlan', 'ip_address', 'mac_address', 'anomaly_flag'], 'netseat_topology_demo.csv');
       else if (kind === 'history') downloadCsv(store.history, ['created_at', 'event_type', 'seat_id', 'switch_id', 'switch_port', 'old_value', 'new_value', 'detail'], 'netseat_history_demo.csv');
+      else if (kind === 'infra') downloadCsv(store.devices.map(enrichInfraContract), ['switch_id', 'device_role', 'floor', 'model', 'serial_number', 'asset_tag', 'purchase_date', 'warranty_expiry', 'maintenance_vendor', 'maintenance_contract_no', 'maintenance_expiry', 'days_until_expiry', 'maintenance_status'], 'netseat_infra_contracts_demo.csv');
+      else if (kind === 'clients') downloadCsv(store.clientAssets, ['asset_id', 'hostname', 'floor', 'seat_id', 'emp_name', 'dept', 'manufacturer', 'model', 'serial_number', 'os_name', 'cpu_model', 'cpu_cores', 'ram_gb', 'storage_summary', 'disk_type', 'disk_health_status', 'disk_health_pct', 'disk_temp_c', 'disk_bad_sectors', 'disk_power_on_hours', 'report_source', 'disk_detail'], 'netseat_client_inventory_demo.csv');
       else downloadCsv(store.logs, ['created_at', 'severity', 'event_type', 'operator', 'target_ref', 'detail'], 'netseat_logs_demo.csv');
     },
   };

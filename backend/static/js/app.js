@@ -108,7 +108,7 @@ async function loadSwitchPorts(switchId) {
 
 async function loadAllData() {
   const health = await api('/api/health');
-  const [floors, seats, devices, topology, racks, rogues, traffic, history, logs, sysSettings, allPorts] = await Promise.all([
+  const [floors, seats, devices, topology, racks, rogues, traffic, history, logs, sysSettings, allPorts, infraAssets, clientAssets] = await Promise.all([
     api('/api/floors'),
     api('/api/seats'),
     api('/api/devices'),
@@ -120,6 +120,8 @@ async function loadAllData() {
     api('/api/audit-logs?limit=80'),
     api('/api/settings'),
     api('/api/devices/all/ports'),
+    api('/api/assets/infra'),
+    api('/api/clients'),
   ]);
   state.health = health;
   state.floors = floors;
@@ -133,6 +135,8 @@ async function loadAllData() {
   state.logs = logs;
   state.settings = sysSettings;
   state.switchPortsCache = allPorts || {};
+  state.infraAssets = infraAssets || { summary: { total: 0, expired: 0, expiring_soon: 0, active: 0, warn_days: 60 }, items: [] };
+  state.clientAssets = clientAssets || { summary: { total: 0, healthy: 0, warning: 0, critical: 0 }, items: [] };
 
   // Auto-select initial floor, seat, switch, and topology device dynamically
   if (!state.activeFloor || !floors.some(f => f.floor === state.activeFloor)) {
@@ -175,12 +179,18 @@ function renderChrome() {
   document.getElementById('navRogueCount').textContent = state.rogues.length;
   document.getElementById('navBottleCount').textContent = state.traffic.bottleneck_count;
 
+  const contractAlerts = (state.infraAssets?.summary?.expired || 0) + (state.infraAssets?.summary?.expiring_soon || 0);
+  const diskAlerts = (state.clientAssets?.summary?.critical || 0) + (state.clientAssets?.summary?.warning || 0);
+  const assetBadge = document.getElementById('navAssetAlertCount');
+  if (assetBadge) assetBadge.textContent = contractAlerts + diskAlerts;
+
   const upSeats = state.allSeats.filter(s => s.health_status === 'normal').length;
   const apClients = state.floors.reduce((acc, f) => acc + (f.stats.wireless_clients || 0), 0);
   document.getElementById('topKpiStrip').innerHTML = `
     <span>已指派人員 <strong>${h.environment_summary.total_employees}</strong></span>
     <span>在線座位 <strong>${upSeats}/${h.environment_summary.total_seats}</strong></span>
-    <span>無線終端 <strong>${apClients}</strong></span>
+    <span>合約到期預警 <strong style="color:${contractAlerts ? 'var(--warn)' : 'var(--ok)'}">${contractAlerts}</strong></span>
+    <span>硬碟異常 <strong style="color:${diskAlerts ? 'var(--err)' : 'var(--ok)'}">${diskAlerts}</strong></span>
     <span>非法告警 <strong style="color:${state.rogues.length ? 'var(--err)' : 'var(--ok)'}">${state.rogues.length}</strong></span>
   `;
 }
@@ -191,6 +201,7 @@ function renderCurrentView() {
   else if (state.activeView === 'chassis') renderChassisAndRacksView();
   else if (state.activeView === 'security') renderSecurityView();
   else if (state.activeView === 'monitoring') renderMonitoringView();
+  else if (state.activeView === 'assets') renderAssetsView();
 }
 
 /* ============================================================================
@@ -575,6 +586,26 @@ function renderSeatInspector() {
         <div class="kv-k">即時流量</div><div class="kv-v mono">Rx ${seat.rx_mbps || 0} / Tx ${seat.tx_mbps || 0} Mbps (${seat.utilization_pct || 0}%)</div>
       </div>
     </div>
+
+    ${(() => {
+      const pc = (state.clientAssets?.items || []).find(c => c.seat_id === seat.seat_id);
+      if (!pc) return '';
+      const dCls = pc.disk_health_status === 'critical' ? 'chip-critical' : pc.disk_health_status === 'warning' ? 'chip-warning' : 'chip-normal';
+      return `
+        <div class="section-block" ${pc.disk_health_status !== 'healthy' ? 'style="border-color:#fca5a5;background:#fef2f2;"' : ''}>
+          <div class="section-label">
+            <span>電腦硬體與硬碟健康度 (${esc(pc.asset_id)})</span>
+            <span class="status-chip ${dCls}">硬碟 ${pc.disk_health_pct}% · ${esc(pc.disk_health_status.toUpperCase())}</span>
+          </div>
+          <div class="kv-grid">
+            <div class="kv-k">型號 / 序號</div><div class="kv-v">${esc(pc.model || '—')} <span class="mono" style="color:var(--text-muted)">(${esc(pc.serial_number || '—')})</span></div>
+            <div class="kv-k">CPU / RAM</div><div class="kv-v mono">${esc(pc.cpu_model || '—')} · ${pc.ram_gb || '—'}GB</div>
+            <div class="kv-k">硬碟 / 溫度</div><div class="kv-v mono">${esc(pc.storage_summary || '—')} · ${pc.disk_temp_c ?? '—'}°C (錯誤 ${pc.disk_bad_sectors || 0})</div>
+          </div>
+          ${pc.disk_health_status !== 'healthy' ? `<div style="margin-top:6px;font-size:11.5px;color:#991b1b;"><strong>⚠ 硬碟異常：</strong>${esc(pc.disk_detail || '')}</div>` : ''}
+        </div>
+      `;
+    })()}
 
     <div class="section-block">
       <div class="section-label"><span>三、交換器一鍵埠位遠端控制</span><span class="mono">Admin: ${isEnabled ? 'UP' : 'DOWN'}</span></div>
@@ -1602,6 +1633,179 @@ function initEvents() {
     showToast(`GELF 1.1 [${res.transport}]：${res.sent ? '成功送出至 ' + res.endpoint : res.endpoint}`);
   };
   document.getElementById('historyTypeFilter').onchange = () => renderMonitoringView();
+
+  // Module 6: Infra Contracts & Client Hardware / Disk Health listeners
+  document.getElementById('infraContractFilter').onchange = () => renderAssetsView();
+  document.getElementById('clientHealthFilter').onchange = () => renderAssetsView();
+  document.getElementById('clientSearchInput').oninput = () => renderAssetsView();
+
+  document.getElementById('btnNotifyContracts').onclick = async () => {
+    const res = await api('/api/assets/contracts/notify', { method: 'POST' });
+    showToast(res.message);
+    await loadAllData();
+  };
+  document.getElementById('btnExportInfraCsv').onclick = () => {
+    if (useStaticMock && window.NetSeatStaticMock) window.NetSeatStaticMock.exportCsv('infra');
+    else window.location.href = '/api/export/infra-assets-csv';
+  };
+  document.getElementById('btnExportClientsCsv').onclick = () => {
+    if (useStaticMock && window.NetSeatStaticMock) window.NetSeatStaticMock.exportCsv('clients');
+    else window.location.href = '/api/export/clients-csv';
+  };
+
+  const infraModal = document.getElementById('editInfraModal');
+  document.getElementById('btnCloseInfraModal').onclick = () => infraModal.classList.remove('show');
+  document.getElementById('btnCancelInfraModal').onclick = () => infraModal.classList.remove('show');
+  document.getElementById('btnSaveInfraModal').onclick = async () => {
+    const id = document.getElementById('editInfraId').value;
+    try {
+      await api(`/api/assets/infra/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          serial_number: document.getElementById('editInfraSn').value.trim() || null,
+          asset_tag: document.getElementById('editInfraTag').value.trim() || null,
+          purchase_date: document.getElementById('editInfraPurchase').value || null,
+          warranty_expiry: document.getElementById('editInfraWarranty').value || null,
+          maintenance_vendor: document.getElementById('editInfraVendor').value.trim() || null,
+          maintenance_contract_no: document.getElementById('editInfraContractNo').value.trim() || null,
+          maintenance_expiry: document.getElementById('editInfraMaintExp').value || null,
+        }),
+      });
+      infraModal.classList.remove('show');
+      showToast(`已更新 ${id} 序號與維護合約資訊`);
+      await loadAllData();
+    } catch (err) { showToast(`更新失敗：${err.message}`); }
+  };
+
+  const guideModal = document.getElementById('diskGuideModal');
+  document.getElementById('btnOpenDiskGuide').onclick = () => guideModal.classList.add('show');
+  document.getElementById('btnCloseDiskGuide').onclick = () => guideModal.classList.remove('show');
+}
+
+/* ============================================================================
+ * MODULE 6: INFRA ASSET LIFECYCLE / CONTRACTS & CLIENT HARDWARE / DISK HEALTH
+ * ============================================================================ */
+function renderAssetsView() {
+  const infra = state.infraAssets || { summary: { total: 0, expired: 0, expiring_soon: 0, active: 0, warn_days: 60 }, items: [] };
+  const clients = state.clientAssets || { summary: { total: 0, healthy: 0, warning: 0, critical: 0 }, items: [] };
+
+  document.getElementById('contractMeta').textContent =
+    `提前 ${infra.summary.warn_days || 60} 天自動預警 · 已過期 ${infra.summary.expired} 台 · 即將到期 ${infra.summary.expiring_soon} 台 · 有效 ${infra.summary.active} 台`;
+
+  document.getElementById('assetSummaryRow').innerHTML = `
+    <div class="metric-box"><div class="metric-label">基礎設備維護已過期</div><div class="metric-val" style="color:${infra.summary.expired ? 'var(--err)' : 'var(--ok)'}">${infra.summary.expired}</div></div>
+    <div class="metric-box"><div class="metric-label">合約即將到期 (≤${infra.summary.warn_days || 60}天)</div><div class="metric-val" style="color:${infra.summary.expiring_soon ? 'var(--warn)' : 'var(--ok)'}">${infra.summary.expiring_soon}</div></div>
+    <div class="metric-box"><div class="metric-label">納管 Client 電腦總數</div><div class="metric-val">${clients.summary.total}</div></div>
+    <div class="metric-box"><div class="metric-label">硬碟危險 (Critical)</div><div class="metric-val" style="color:${clients.summary.critical ? 'var(--err)' : 'var(--ok)'}">${clients.summary.critical}</div></div>
+    <div class="metric-box"><div class="metric-label">硬碟預警 (Warning)</div><div class="metric-val" style="color:${clients.summary.warning ? 'var(--warn)' : 'var(--ok)'}">${clients.summary.warning}</div></div>
+  `;
+
+  // A. Infra Assets & Contracts Table
+  const cFilter = document.getElementById('infraContractFilter').value;
+  const infraRows = cFilter === 'all' ? infra.items : infra.items.filter(x => x.maintenance_status === cFilter);
+  const infraWrap = document.getElementById('infraAssetsWrap');
+  infraWrap.innerHTML = `
+    <table>
+      <thead>
+        <tr>
+          <th>合約狀態</th><th>設備 ID / 角色</th><th>型號</th><th>序號 (S/N) / 財編</th>
+          <th>購買日期</th><th>原廠保固</th><th>維護廠商 / 合約編號</th><th>維護到期日 (倒數)</th><th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${infraRows.map(d => {
+          const stChip = d.maintenance_status === 'expired' ? ['chip-critical', '已過期']
+            : d.maintenance_status === 'expiring_soon' ? ['chip-warning', '即將到期']
+            : d.maintenance_status === 'active' ? ['chip-normal', '有效'] : ['chip-vacant', '未設定'];
+          const daysText = d.days_until_expiry === null || d.days_until_expiry === undefined ? '—'
+            : (d.days_until_expiry < 0 ? `已逾期 ${Math.abs(d.days_until_expiry)} 天` : `剩餘 ${d.days_until_expiry} 天`);
+          return `
+            <tr>
+              <td><span class="status-chip ${stChip[0]}">${stChip[1]}</span></td>
+              <td class="mono"><strong>${esc(d.switch_id)}</strong><br/><span style="color:var(--text-muted)">${esc(d.device_role)} · ${esc(d.floor || '—')}</span></td>
+              <td>${esc(d.model)}</td>
+              <td class="mono">${esc(d.serial_number || '—')}<br/><span style="color:var(--text-muted)">${esc(d.asset_tag || '')}</span></td>
+              <td class="mono">${esc(d.purchase_date || '—')}</td>
+              <td class="mono">${esc(d.warranty_expiry || '—')}</td>
+              <td>${esc(d.maintenance_vendor || '—')}<br/><span class="mono" style="color:var(--text-muted)">${esc(d.maintenance_contract_no || '')}</span></td>
+              <td class="mono" style="color:${d.maintenance_status === 'expired' ? 'var(--err)' : d.maintenance_status === 'expiring_soon' ? 'var(--warn)' : 'inherit'};font-weight:${d.maintenance_status !== 'active' ? '700' : '400'};">
+                ${esc(d.maintenance_expiry || '—')}<br/><span>${daysText}</span>
+              </td>
+              <td><button class="btn btn-sm" data-edit-infra="${esc(d.switch_id)}">✎ 編輯合約</button></td>
+            </tr>
+          `;
+        }).join('')}
+      </tbody>
+    </table>
+  `;
+
+  infraWrap.querySelectorAll('[data-edit-infra]').forEach(btn => {
+    btn.onclick = () => {
+      const item = infra.items.find(x => x.switch_id === btn.dataset.editInfra);
+      if (!item) return;
+      document.getElementById('editInfraId').value = item.switch_id;
+      document.getElementById('editInfraTitle').textContent = `編輯設備資產與合約 — ${item.switch_id}`;
+      document.getElementById('editInfraSn').value = item.serial_number || '';
+      document.getElementById('editInfraTag').value = item.asset_tag || '';
+      document.getElementById('editInfraPurchase').value = item.purchase_date || '';
+      document.getElementById('editInfraWarranty').value = item.warranty_expiry || '';
+      document.getElementById('editInfraVendor').value = item.maintenance_vendor || '';
+      document.getElementById('editInfraContractNo').value = item.maintenance_contract_no || '';
+      document.getElementById('editInfraMaintExp').value = item.maintenance_expiry || '';
+      document.getElementById('editInfraModal').classList.add('show');
+    };
+  });
+
+  // B. Client Hardware & SMART Disk Health Table
+  const hFilter = document.getElementById('clientHealthFilter').value;
+  const q = document.getElementById('clientSearchInput').value.trim().toLowerCase();
+  let cRows = clients.items;
+  if (hFilter === 'alerts') cRows = cRows.filter(x => x.disk_health_status === 'critical' || x.disk_health_status === 'warning');
+  else if (hFilter !== 'all') cRows = cRows.filter(x => x.disk_health_status === hFilter);
+  if (q) {
+    cRows = cRows.filter(x => [x.asset_id, x.hostname, x.seat_id, x.emp_name, x.dept, x.model, x.serial_number, x.cpu_model, x.storage_summary, x.ip_address]
+      .some(v => String(v || '').toLowerCase().includes(q)));
+  }
+
+  const cWrap = document.getElementById('clientAssetsWrap');
+  cWrap.innerHTML = `
+    <table>
+      <thead>
+        <tr>
+          <th>硬碟狀態</th><th>電腦 / 財編</th><th>座位與人員</th><th>廠牌型號 / 序號</th>
+          <th>CPU</th><th>RAM</th><th>硬碟容量與類型</th><th>S.M.A.R.T. 健康度 / 溫度 / 錯誤</th><th>來源 / 說明</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${cRows.map(c => {
+          const hChip = c.disk_health_status === 'critical' ? ['chip-critical', '危險 CRITICAL']
+            : c.disk_health_status === 'warning' ? ['chip-warning', '預警 WARNING'] : ['chip-normal', '健康 OK'];
+          const barCls = c.disk_health_status === 'critical' ? 'crit' : c.disk_health_status === 'warning' ? 'warn' : '';
+          return `
+            <tr ${c.seat_id && c.floor ? `class="clickable" data-client-jump="${esc(c.floor)}|${esc(c.seat_id)}"` : ''}>
+              <td><span class="status-chip ${hChip[0]}">${hChip[1]}</span></td>
+              <td class="mono"><strong>${esc(c.hostname)}</strong><br/><span style="color:var(--text-muted)">${esc(c.asset_tag || c.asset_id)} · ${esc(c.ip_address || '—')}</span></td>
+              <td>${esc(c.emp_name || '—')}<br/><span class="mono" style="color:var(--primary)">${esc(c.floor || '')} ${esc(c.seat_id || '未綁定')}</span></td>
+              <td>${esc(c.model || '—')}<br/><span class="mono" style="color:var(--text-muted)">${esc(c.serial_number || '—')}</span></td>
+              <td>${esc(c.cpu_model || '—')}<br/><span class="mono" style="color:var(--text-muted)">${c.cpu_cores ? c.cpu_cores + ' Cores' : ''}</span></td>
+              <td class="mono"><strong>${c.ram_gb || '—'} GB</strong></td>
+              <td class="mono">${esc(c.storage_summary || '—')}<br/><span style="color:var(--text-muted)">${esc(c.disk_type || '')}</span></td>
+              <td class="mono">
+                <span class="util-bar-wrap"><span class="util-bar ${barCls}" style="width:${Math.min(100, c.disk_health_pct || 0)}%"></span></span><strong>${c.disk_health_pct ?? '—'}%</strong>
+                <div style="font-size:11px;color:${c.disk_bad_sectors ? 'var(--err)' : 'var(--text-muted)'};">${c.disk_temp_c ?? '—'}°C · 錯誤 ${c.disk_bad_sectors || 0} · ${c.disk_power_on_hours || 0}h</div>
+              </td>
+              <td style="white-space:normal;max-width:260px;">
+                <span class="mono" style="color:var(--text-muted);font-size:11px;">[${esc(c.report_source || 'manual')}]</span> ${esc(c.disk_detail || '')}
+              </td>
+            </tr>
+          `;
+        }).join('')}
+      </tbody>
+    </table>
+  `;
+  cWrap.querySelectorAll('[data-client-jump]').forEach(tr => {
+    tr.onclick = () => { const [fl, sid] = tr.dataset.clientJump.split('|'); jumpToSeat(fl, sid); };
+  });
 }
 
 initEvents();
