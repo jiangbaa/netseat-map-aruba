@@ -41,6 +41,7 @@
       <button class="mod-tab" data-view="chassis">3. 交換器面板 &amp; 機房機櫃 <span class="badge-count" id="navDevCount">—</span></button>
       <button class="mod-tab" data-view="security">4. 資安控管與非法設備 <span class="badge-count alert" id="navRogueCount">0</span></button>
       <button class="mod-tab" data-view="monitoring">5. 流量瓶頸預警 &amp; 歷史稽核 <span class="badge-count warn" id="navBottleCount">0</span></button>
+      <button class="mod-tab" data-view="assets">6. 資產合約 &amp; 硬碟健康 <span class="badge-count alert" id="navAssetAlertCount">0</span></button>
     </div>
     <div class="kpi-strip" id="topKpiStrip"></div>
   </nav>
@@ -236,7 +237,105 @@
         </div>
       </div>
     </section>
+
+    <!-- ==================== 模組 6：資產合約管理 & Client 硬體/硬碟健康 ==================== -->
+    <section id="view-assets" class="view-pane">
+      <div class="summary-row" id="assetSummaryRow"></div>
+
+      <!-- A. 伺服器與網路設備購買日、序號與維護合約到期通知 -->
+      <div class="card" style="margin-bottom:14px;">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">伺服器與網路設備資產清冊（購買日期 / 序號 S/N / 維護合約到期通知）</h2>
+            <div style="font-size:11.5px;color:var(--text-muted);" id="contractMeta">提前 60 天自動標示即將到期，支援一鍵推播續約通知</div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+            <select id="infraContractFilter" style="padding:4.5px 8px;font-size:12px;border-radius:6px;border:1px solid var(--border-strong);">
+              <option value="all">全部合約狀態</option>
+              <option value="expired">已過期 (Expired)</option>
+              <option value="expiring_soon">即將到期 (≤60天)</option>
+              <option value="active">合約有效 (Active)</option>
+            </select>
+            <button id="btnNotifyContracts" class="btn btn-sm btn-warn">🔔 發送合約到期通知</button>
+            <button id="btnExportInfraCsv" class="btn btn-sm">⬇ 匯出資產合約 CSV</button>
+          </div>
+        </div>
+        <div id="infraAssetsWrap" class="table-scroll"></div>
+      </div>
+
+      <!-- B. Client 端電腦硬體清單與硬碟健康度監控 -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Client 端電腦硬體清單 &amp; 硬碟 S.M.A.R.T. 健康度監控</h2>
+            <div style="font-size:11.5px;color:var(--text-muted);">自動彙整 CPU / RAM / HDD / 廠牌型號 / 序號，並追蹤硬碟剩餘壽命 %、溫度與壞軌錯誤</div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+            <input id="clientSearchInput" type="text" placeholder="搜尋電腦/姓名/CPU/型號/序號..." style="padding:4.5px 9px;font-size:12px;border-radius:6px;border:1px solid var(--border-strong);width:200px;" />
+            <select id="clientHealthFilter" style="padding:4.5px 8px;font-size:12px;border-radius:6px;border:1px solid var(--border-strong);">
+              <option value="all">全部硬碟狀態</option>
+              <option value="alerts">僅看異常（危險+預警）</option>
+              <option value="critical">危險 (Critical)</option>
+              <option value="warning">預警 (Warning)</option>
+              <option value="healthy">健康 (Healthy)</option>
+            </select>
+            <button id="btnOpenDiskGuide" class="btn btn-sm btn-primary">⚙ 部署採集腳本說明</button>
+            <button id="btnExportClientsCsv" class="btn btn-sm">⬇ 匯出電腦清冊 CSV</button>
+          </div>
+        </div>
+        <div id="clientAssetsWrap" class="table-scroll"></div>
+      </div>
+    </section>
   </main>
+
+  <!-- 編輯伺服器/網路設備序號與維護合約 Modal -->
+  <div id="editInfraModal" class="modal-backdrop">
+    <div class="modal-card">
+      <div class="card-header">
+        <h3 class="card-title" id="editInfraTitle">編輯設備序號與維護合約</h3>
+        <button id="btnCloseInfraModal" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <input id="editInfraId" type="hidden" />
+        <div class="form-row"><label>設備序號 (Serial Number)</label><input id="editInfraSn" type="text" /></div>
+        <div class="form-row"><label>財產編號 (Asset Tag)</label><input id="editInfraTag" type="text" /></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="form-row"><label>購買日期</label><input id="editInfraPurchase" type="date" /></div>
+          <div class="form-row"><label>原廠保固到期日</label><input id="editInfraWarranty" type="date" /></div>
+        </div>
+        <div class="form-row"><label>維護廠商</label><input id="editInfraVendor" type="text" /></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="form-row"><label>維護合約編號</label><input id="editInfraContractNo" type="text" /></div>
+          <div class="form-row"><label>維護合約到期日</label><input id="editInfraMaintExp" type="date" /></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+          <button id="btnCancelInfraModal" class="btn">取消</button>
+          <button id="btnSaveInfraModal" class="btn btn-primary">儲存資產與合約</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Client 硬碟健康度自動採集部署說明 Modal -->
+  <div id="diskGuideModal" class="modal-backdrop">
+    <div class="modal-card" style="max-width:620px;">
+      <div class="card-header">
+        <h3 class="card-title">如何自動監控全體 Client 電腦硬體與硬碟健康度</h3>
+        <button id="btnCloseDiskGuide" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body" style="font-size:12.5px;">
+        <div class="section-block">
+          <div class="section-label"><span>方式一：Windows AD GPO 派送 PowerShell 腳本（免裝 Agent，推薦）</span></div>
+          <p style="margin:0 0 6px;">使用專案內建 <code>scripts/collect_client_inventory.ps1</code>，透過 Windows 原生 <code>Get-CimInstance</code> 與 <code>Get-PhysicalDisk / Get-StorageReliabilityCounter</code> 抓取 CPU、RAM、型號、序號與 SSD/HDD S.M.A.R.T. 壽命/溫度/錯誤數，自動回報至 <code>POST /api/clients/report</code>：</p>
+          <pre class="cli-preview show" style="margin:0;">powershell.exe -ExecutionPolicy Bypass -File \\&lt;AD-SYSVOL&gt;\scripts\collect_client_inventory.ps1 -ServerUrl "http://&lt;NetSeat主機IP&gt;:8006"</pre>
+        </div>
+        <div class="section-block">
+          <div class="section-label"><span>方式二：Zabbix Agent 2 內建 S.M.A.R.T. 監控連動</span></div>
+          <p style="margin:0;">透過 AD GPO 派送 Zabbix Agent 2，套用官方 <strong>SMART by Zabbix agent 2</strong> 範本即可監控所有 NVMe/SATA 硬碟健康度與壽命，並可串接 Zabbix API 同步至本系統。</p>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- 新增座位與資訊插座 Modal -->
   <div id="addSeatModal" class="modal-backdrop">

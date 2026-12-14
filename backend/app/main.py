@@ -8,7 +8,7 @@ import csv
 import io
 import re
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +20,9 @@ from fastapi.staticfiles import StaticFiles
 from .config import settings
 from .database import db
 from .models import (
+    ClientReportRequest,
     DeviceStatusSimRequest,
+    InfraAssetUpdateRequest,
     PoeBounceRequest,
     PortAdminStateRequest,
     PortQuarantineRequest,
@@ -33,6 +35,7 @@ from .models import (
 from .services.discovery_service import DiscoveryService
 from .services.dxf_converter import dxf_to_svg
 from .services.graylog_client import send_gelf_log
+from .services.webhook_alert import send_alert_webhook
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
 UPLOAD_DIR = Path(settings.upload_dir)
@@ -827,6 +830,7 @@ def get_system_settings() -> dict[str, Any]:
         "quarantine_vlan": int(db.get_setting("quarantine_vlan", "999") or "999"),
         "traffic_warn_pct": float(db.get_setting("traffic_warn_pct", "75")),
         "packet_loss_warn_pct": float(db.get_setting("packet_loss_warn_pct", "0.5")),
+        "contract_warn_days": int(db.get_setting("contract_warn_days", "60") or "60"),
         "graylog_enabled": db.get_setting("graylog_enabled", "true").lower() == "true",
         "zabbix_enabled": db.get_setting("zabbix_enabled", "true").lower() == "true",
     }
@@ -842,6 +846,243 @@ def update_system_settings(payload: SystemSettingsUpdateRequest) -> dict[str, An
     assert discovery_service is not None
     discovery_service.log_audit("settings_update", "it-admin", "SYSTEM", f"更新系統策略設定：{data}", "info")
     return get_system_settings()
+
+
+# =============================================================================
+# 6. 伺服器/網路設備資產與維護合約 + Client 端硬體與硬碟健康度 API
+# =============================================================================
+
+def _enrich_infra_contract(dev: dict[str, Any], warn_days: int) -> dict[str, Any]:
+    out = dict(dev)
+    out["mgmt_ip"] = str(out["mgmt_ip"])
+    for dk in ("purchase_date", "warranty_expiry", "maintenance_expiry"):
+        if out.get(dk) is not None:
+            out[dk] = str(out[dk])[:10]
+    exp_str = out.get("maintenance_expiry")
+    if exp_str:
+        try:
+            exp_d = date.fromisoformat(exp_str)
+            days_left = (exp_d - date.today()).days
+            out["days_until_expiry"] = days_left
+            if days_left < 0:
+                out["maintenance_status"] = "expired"
+            elif days_left <= warn_days:
+                out["maintenance_status"] = "expiring_soon"
+            else:
+                out["maintenance_status"] = "active"
+        except ValueError:
+            out["days_until_expiry"] = None
+            out["maintenance_status"] = "unset"
+    else:
+        out["days_until_expiry"] = None
+        out["maintenance_status"] = "unset"
+    return out
+
+
+@app.get("/api/assets/infra")
+def list_infra_assets(
+    role: str | None = Query(default=None),
+    contract_status: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """列出所有伺服器與網路設備之序號、購買日期、保固與維護合約到期狀態。"""
+    warn_days = int(db.get_setting("contract_warn_days", "60") or "60")
+    role_order = {"firewall": 0, "core_switch": 1, "access_switch": 2, "server": 3, "wireless_ap": 4}
+    rows = db.fetch_all("SELECT * FROM network_devices")
+    items = [_enrich_infra_contract(r, warn_days) for r in rows]
+    items.sort(key=lambda d: (
+        0 if d["maintenance_status"] == "expired" else (1 if d["maintenance_status"] == "expiring_soon" else 2),
+        role_order.get(d["device_role"], 9),
+        d["switch_id"],
+    ))
+    summary = {
+        "total": len(items),
+        "expired": sum(1 for x in items if x["maintenance_status"] == "expired"),
+        "expiring_soon": sum(1 for x in items if x["maintenance_status"] == "expiring_soon"),
+        "active": sum(1 for x in items if x["maintenance_status"] == "active"),
+        "warn_days": warn_days,
+    }
+    filtered = items
+    if role and role != "all":
+        filtered = [x for x in filtered if x["device_role"] == role]
+    if contract_status and contract_status != "all":
+        filtered = [x for x in filtered if x["maintenance_status"] == contract_status]
+    return {"summary": summary, "items": filtered}
+
+
+@app.patch("/api/assets/infra/{switch_id}")
+def update_infra_asset(switch_id: str, payload: InfraAssetUpdateRequest) -> dict[str, Any]:
+    existing = db.fetch_one("SELECT * FROM network_devices WHERE switch_id = ?", (switch_id,))
+    if not existing:
+        raise HTTPException(status_code=404, detail=f"找不到設備 {switch_id}")
+    data = payload.model_dump(exclude_none=True)
+    if data:
+        sets = ", ".join(f"{k} = ?" for k in data.keys())
+        db.execute(f"UPDATE network_devices SET {sets} WHERE switch_id = ?", (*data.values(), switch_id))
+        assert discovery_service is not None
+        discovery_service.log_audit(
+            "asset_update",
+            "it-admin",
+            switch_id,
+            f"更新設備 {switch_id} 序號/購買日/維護合約：{data}",
+            "info",
+        )
+    warn_days = int(db.get_setting("contract_warn_days", "60") or "60")
+    updated = db.fetch_one("SELECT * FROM network_devices WHERE switch_id = ?", (switch_id,))
+    assert updated is not None
+    return _enrich_infra_contract(updated, warn_days)
+
+
+@app.post("/api/assets/contracts/notify")
+def notify_expiring_contracts() -> dict[str, Any]:
+    """針對已過期及即將到期維護合約發送通知至 Webhook 與 Graylog GELF。"""
+    data = list_infra_assets(role=None, contract_status=None)
+    alerts = [x for x in data["items"] if x["maintenance_status"] in ("expired", "expiring_soon")]
+    assert discovery_service is not None
+    lines = [
+        f"{a['switch_id']} ({a['model']} / S/N:{a.get('serial_number') or '—'}) 到期日 {a.get('maintenance_expiry')} ({a['days_until_expiry']}天)"
+        for a in alerts
+    ]
+    msg = f"維護合約到期通知：共 {len(alerts)} 台設備需續約 — " + ("；".join(lines) if lines else "目前無即將到期合約")
+    discovery_service.log_audit("contract_alert", "it-admin", "CONTRACTS", msg, "warning" if alerts else "info")
+    if alerts:
+        send_alert_webhook(
+            title=f"設備維護合約到期提醒 ({len(alerts)} 台)",
+            message=msg,
+            severity="warning",
+            extra={"alerts_count": len(alerts), "devices": [a["switch_id"] for a in alerts]},
+        )
+    return {"status": "ok", "notified_count": len(alerts), "message": msg, "alerts": alerts}
+
+
+@app.get("/api/clients")
+def list_client_assets(
+    health: str | None = Query(default=None, description="healthy | warning | critical | alerts"),
+    floor: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """列出所有 Client 端電腦硬體規格（CPU/RAM/HDD/型號/序號）與硬碟 S.M.A.R.T. 健康度。"""
+    rows = db.fetch_all("SELECT * FROM client_assets ORDER BY CASE disk_health_status WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, asset_id")
+    items = []
+    for r in rows:
+        it = dict(r)
+        for k in ("purchase_date", "warranty_expiry", "last_reported_at"):
+            if it.get(k) is not None:
+                it[k] = str(it[k])
+        items.append(it)
+
+    summary = {
+        "total": len(items),
+        "healthy": sum(1 for x in items if x["disk_health_status"] == "healthy"),
+        "warning": sum(1 for x in items if x["disk_health_status"] == "warning"),
+        "critical": sum(1 for x in items if x["disk_health_status"] == "critical"),
+    }
+    filtered = items
+    if health == "alerts":
+        filtered = [x for x in filtered if x["disk_health_status"] in ("warning", "critical")]
+    elif health and health != "all":
+        filtered = [x for x in filtered if x["disk_health_status"] == health]
+    if floor and floor != "all":
+        filtered = [x for x in filtered if x.get("floor") == floor]
+    if q:
+        needle = q.strip().lower()
+        filtered = [
+            x for x in filtered
+            if any(
+                needle in str(x.get(f) or "").lower()
+                for f in ("asset_id", "hostname", "seat_id", "emp_name", "dept", "model", "serial_number", "cpu_model", "disk_model", "ip_address", "mac_address")
+            )
+        ]
+    return {"summary": summary, "items": filtered}
+
+
+@app.post("/api/clients/report")
+def report_client_inventory(payload: ClientReportRequest) -> dict[str, Any]:
+    """接收 Windows AD GPO PowerShell 腳本或 Zabbix Agent 2 回報之 Client 硬體與硬碟健康度。"""
+    now = _now_iso()
+    mac_norm = payload.mac_address.lower().strip().replace("-", ":") if payload.mac_address else None
+    seat_id = payload.seat_id
+    floor = None
+    emp_name = None
+    dept = None
+
+    # 依 MAC 或座位自動反查對應座位與員工
+    if not seat_id and mac_norm:
+        seat_row = db.fetch_one(
+            """SELECT s.seat_id, s.floor, e.name AS emp_name, e.dept
+               FROM seats s LEFT JOIN employees e ON e.seat_id = s.seat_id
+               WHERE LOWER(s.expected_mac) = ?""",
+            (mac_norm,),
+        )
+        if seat_row:
+            seat_id, floor, emp_name, dept = seat_row["seat_id"], seat_row["floor"], seat_row["emp_name"], seat_row["dept"]
+    elif seat_id:
+        seat_row = db.fetch_one(
+            "SELECT s.floor, e.name AS emp_name, e.dept FROM seats s LEFT JOIN employees e ON e.seat_id = s.seat_id WHERE s.seat_id = ?",
+            (seat_id,),
+        )
+        if seat_row:
+            floor, emp_name, dept = seat_row["floor"], seat_row["emp_name"], seat_row["dept"]
+
+    asset_id = payload.asset_id or (f"PC-{seat_id}" if seat_id else payload.hostname)
+    health_st = payload.disk_health_status.lower()
+    if health_st not in ("healthy", "warning", "critical", "unknown"):
+        health_st = "unknown"
+
+    db.execute(
+        """INSERT INTO client_assets (
+            asset_id, hostname, seat_id, floor, emp_name, dept, mac_address, ip_address,
+            manufacturer, model, serial_number, asset_tag, os_name, cpu_model, cpu_cores, ram_gb,
+            storage_summary, disk_model, disk_type, disk_health_status, disk_health_pct, disk_temp_c,
+            disk_bad_sectors, disk_power_on_hours, disk_detail, purchase_date, warranty_expiry,
+            report_source, last_reported_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (asset_id) DO UPDATE SET
+            hostname = EXCLUDED.hostname,
+            seat_id = COALESCE(EXCLUDED.seat_id, client_assets.seat_id),
+            floor = COALESCE(EXCLUDED.floor, client_assets.floor),
+            emp_name = COALESCE(EXCLUDED.emp_name, client_assets.emp_name),
+            dept = COALESCE(EXCLUDED.dept, client_assets.dept),
+            mac_address = COALESCE(EXCLUDED.mac_address, client_assets.mac_address),
+            ip_address = COALESCE(EXCLUDED.ip_address, client_assets.ip_address),
+            manufacturer = COALESCE(EXCLUDED.manufacturer, client_assets.manufacturer),
+            model = COALESCE(EXCLUDED.model, client_assets.model),
+            serial_number = COALESCE(EXCLUDED.serial_number, client_assets.serial_number),
+            asset_tag = COALESCE(EXCLUDED.asset_tag, client_assets.asset_tag),
+            os_name = COALESCE(EXCLUDED.os_name, client_assets.os_name),
+            cpu_model = COALESCE(EXCLUDED.cpu_model, client_assets.cpu_model),
+            cpu_cores = COALESCE(EXCLUDED.cpu_cores, client_assets.cpu_cores),
+            ram_gb = COALESCE(EXCLUDED.ram_gb, client_assets.ram_gb),
+            storage_summary = COALESCE(EXCLUDED.storage_summary, client_assets.storage_summary),
+            disk_model = COALESCE(EXCLUDED.disk_model, client_assets.disk_model),
+            disk_type = COALESCE(EXCLUDED.disk_type, client_assets.disk_type),
+            disk_health_status = EXCLUDED.disk_health_status,
+            disk_health_pct = EXCLUDED.disk_health_pct,
+            disk_temp_c = COALESCE(EXCLUDED.disk_temp_c, client_assets.disk_temp_c),
+            disk_bad_sectors = EXCLUDED.disk_bad_sectors,
+            disk_power_on_hours = EXCLUDED.disk_power_on_hours,
+            disk_detail = COALESCE(EXCLUDED.disk_detail, client_assets.disk_detail),
+            purchase_date = COALESCE(EXCLUDED.purchase_date, client_assets.purchase_date),
+            warranty_expiry = COALESCE(EXCLUDED.warranty_expiry, client_assets.warranty_expiry),
+            report_source = EXCLUDED.report_source,
+            last_reported_at = EXCLUDED.last_reported_at""",
+        (
+            asset_id, payload.hostname, seat_id, floor, emp_name, dept, mac_norm, payload.ip_address,
+            payload.manufacturer, payload.model, payload.serial_number, payload.asset_tag, payload.os_name,
+            payload.cpu_model, payload.cpu_cores, payload.ram_gb, payload.storage_summary, payload.disk_model,
+            payload.disk_type, health_st, payload.disk_health_pct, payload.disk_temp_c,
+            payload.disk_bad_sectors, payload.disk_power_on_hours, payload.disk_detail,
+            payload.purchase_date, payload.warranty_expiry, payload.report_source, now,
+        ),
+    )
+
+    if health_st in ("warning", "critical"):
+        assert discovery_service is not None
+        detail = f"Client 硬碟健康度告警：{payload.hostname} ({seat_id or '未綁定座位'}) 狀態 {health_st.upper()} ({payload.disk_health_pct}% / 錯誤 {payload.disk_bad_sectors}) — {payload.disk_detail or ''}"
+        discovery_service.log_audit("disk_health_alert", payload.report_source, asset_id, detail, "critical" if health_st == "critical" else "warning")
+        send_alert_webhook(title=f"Client 硬碟健康度異常 ({payload.hostname})", message=detail, severity=health_st)
+
+    row = db.fetch_one("SELECT * FROM client_assets WHERE asset_id = ?", (asset_id,))
+    return {"status": "ok", "asset": row}
 
 
 @app.get("/api/history")
@@ -871,7 +1112,7 @@ def list_audit_logs(limit: int = Query(default=50, ge=1, le=300)) -> list[dict[s
 
 
 # =============================================================================
-# 6. CSV 報表匯出與批次匯入 API
+# 7. CSV 報表匯出與批次匯入 API
 # =============================================================================
 
 def _csv_response(rows: list[dict[str, Any]], headers: list[str], filename: str) -> StreamingResponse:
@@ -899,6 +1140,29 @@ def export_audit_csv() -> StreamingResponse:
         "lldp_device_type", "poe_status", "poe_watts", "quarantined", "anomaly_flag", "anomaly_reason", "last_seen",
     ]
     return _csv_response(rows, headers, "netseat_topology_audit.csv")
+
+
+@app.get("/api/export/infra-assets-csv")
+def export_infra_assets_csv() -> StreamingResponse:
+    data = list_infra_assets(role=None, contract_status=None)
+    headers = [
+        "switch_id", "device_role", "floor", "idf_room", "rack_name", "rack_unit", "vendor", "model",
+        "mgmt_ip", "serial_number", "asset_tag", "purchase_date", "warranty_expiry",
+        "maintenance_vendor", "maintenance_contract_no", "maintenance_expiry", "days_until_expiry", "maintenance_status",
+    ]
+    return _csv_response(data["items"], headers, "netseat_infra_assets_contracts.csv")
+
+
+@app.get("/api/export/clients-csv")
+def export_clients_csv() -> StreamingResponse:
+    data = list_client_assets(health=None, floor=None, q=None)
+    headers = [
+        "asset_id", "hostname", "floor", "seat_id", "emp_name", "dept", "ip_address", "mac_address",
+        "manufacturer", "model", "serial_number", "asset_tag", "os_name", "cpu_model", "cpu_cores", "ram_gb",
+        "storage_summary", "disk_model", "disk_type", "disk_health_status", "disk_health_pct", "disk_temp_c",
+        "disk_bad_sectors", "disk_power_on_hours", "disk_detail", "purchase_date", "warranty_expiry", "report_source", "last_reported_at",
+    ]
+    return _csv_response(data["items"], headers, "netseat_client_hardware_disk_health.csv")
 
 
 @app.get("/api/export/history-csv")

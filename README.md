@@ -5,7 +5,7 @@
 
 ---
 
-## 五大核心功能模組
+## 六大核心功能模組
 
 1. **空間與座位圖視覺化（Seat & Floorplan Mapping）**
    - 支援各樓層/區域上傳 **PNG / JPG / SVG / CAD (`.dxf`)** 平面圖並持久化儲存（內建純 Python DXF 自動轉 SVG）。
@@ -22,7 +22,10 @@
    - **根因分析與影響評估（RCA / Blast Radius）**：點選任一網路設備即可計算並反白受影響的下游設備、AP、座位與部門範圍，並支援模擬斷線演練。
 5. **資安控管與異動稽核（Security & Audit Logs）**
    - **非法設備偵測（Rogue Device Detection）**：偵測未授權 MAC、空位非法接入與異常設備，支援一鍵關閉阻斷、隔離至 Quarantine VLAN 或啟用 **Auto-Block 自動阻斷策略**。
-   - **歷史軌跡與集中日誌轉發**：完整記錄插拔、IP 變更與座位異動（`device_history`），稽核事件支援以 **GELF 1.1 (HTTP/UDP)** 轉發至集中式日誌伺服器，並支援拓撲總表、歷史軌跡、稽核日誌三種 CSV 報表匯出。
+   - **歷史軌跡與集中日誌轉發**：完整記錄插拔、IP 變更與座位異動（`device_history`），稽核事件支援以 **GELF 1.1 (HTTP/UDP)** 轉發至集中式日誌伺服器，並支援拓撲總表、歷史軌跡、稽核日誌 CSV 報表匯出。
+6. **資產合約管理與 Client 硬體／硬碟健康度監控（Asset Lifecycle & Client Disk Health）**
+   - **伺服器與網路設備資產清冊**：記錄設備序號（S/N）、財產編號、購買日期、原廠保固與維護合約廠商／編號／到期日，自動計算到期倒數並支援一鍵發送合約到期通知與 CSV 匯出。
+   - **Client 端電腦硬體與 S.M.A.R.T. 硬碟健康監控**：納管各座位電腦之廠牌型號、序號、CPU、RAM、HDD/SSD、剩餘壽命（%）、溫度、壞軌／讀寫錯誤數與通電時數；提供免裝第三方軟體的 Windows AD GPO 派送腳本 [`scripts/collect_client_inventory.ps1`](scripts/collect_client_inventory.ps1)（自動上報至 `POST /api/clients/report`），亦可整合 Zabbix Agent 2 原生 S.M.A.R.T. 監控。
 
 ---
 

@@ -52,10 +52,49 @@ CREATE TABLE IF NOT EXISTS network_devices (
     pos_y REAL,
     connected_clients INTEGER DEFAULT 0,
     zabbix_host_id TEXT,
+    serial_number TEXT,
+    asset_tag TEXT,
+    purchase_date TEXT,
+    warranty_expiry TEXT,
+    maintenance_vendor TEXT,
+    maintenance_contract_no TEXT,
+    maintenance_expiry TEXT,
     snmp_enabled INTEGER DEFAULT 1,
     ssh_enabled INTEGER DEFAULT 1,
     rest_api_enabled INTEGER DEFAULT 1,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS client_assets (
+    asset_id TEXT PRIMARY KEY,
+    hostname TEXT NOT NULL,
+    seat_id TEXT REFERENCES seats(seat_id),
+    floor TEXT,
+    emp_name TEXT,
+    dept TEXT,
+    mac_address TEXT,
+    ip_address TEXT,
+    manufacturer TEXT,
+    model TEXT,
+    serial_number TEXT,
+    asset_tag TEXT,
+    os_name TEXT,
+    cpu_model TEXT,
+    cpu_cores INTEGER DEFAULT 8,
+    ram_gb INTEGER DEFAULT 16,
+    storage_summary TEXT,
+    disk_model TEXT,
+    disk_type TEXT DEFAULT 'NVMe SSD',
+    disk_health_status TEXT NOT NULL DEFAULT 'healthy',
+    disk_health_pct INTEGER DEFAULT 100,
+    disk_temp_c INTEGER DEFAULT 36,
+    disk_bad_sectors INTEGER DEFAULT 0,
+    disk_power_on_hours INTEGER DEFAULT 0,
+    disk_detail TEXT,
+    purchase_date TEXT,
+    warranty_expiry TEXT,
+    report_source TEXT DEFAULT 'powershell_gpo',
+    last_reported_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS patch_panels (
@@ -250,8 +289,8 @@ class Database:
                 r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             }
             if "floorplans" in existing_tables:
-                cols = {r[1] for r in conn.execute("PRAGMA table_info(floorplans)").fetchall()}
-                if "rack_count" not in cols or "device_history" not in existing_tables:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(network_devices)").fetchall()}
+                if "maintenance_expiry" not in cols or "client_assets" not in existing_tables:
                     conn.execute("PRAGMA foreign_keys = OFF;")
                     for t in list(existing_tables):
                         if not t.startswith("sqlite_"):
@@ -270,6 +309,7 @@ class Database:
                 "patch_panels",
                 "seats",
                 "employees",
+                "client_assets",
                 "active_bindings",
                 "device_history",
                 "audit_logs",

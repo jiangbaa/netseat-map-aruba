@@ -79,5 +79,45 @@ class SystemSettingsUpdateRequest(BaseModel):
     quarantine_vlan: Optional[int] = Field(None, ge=1, le=4094)
     traffic_warn_pct: Optional[float] = Field(None, ge=10, le=100)
     packet_loss_warn_pct: Optional[float] = Field(None, ge=0.0, le=50.0)
+    contract_warn_days: Optional[int] = Field(None, ge=7, le=365)
     graylog_enabled: Optional[bool] = None
     zabbix_enabled: Optional[bool] = None
+
+
+class InfraAssetUpdateRequest(BaseModel):
+    serial_number: Optional[str] = None
+    asset_tag: Optional[str] = None
+    purchase_date: Optional[str] = None
+    warranty_expiry: Optional[str] = None
+    maintenance_vendor: Optional[str] = None
+    maintenance_contract_no: Optional[str] = None
+    maintenance_expiry: Optional[str] = None
+
+
+class ClientReportRequest(BaseModel):
+    asset_id: Optional[str] = None
+    hostname: str = Field(..., min_length=1, max_length=128)
+    seat_id: Optional[str] = None
+    mac_address: Optional[str] = None
+    ip_address: Optional[str] = None
+    manufacturer: Optional[str] = None
+    model: Optional[str] = None
+    serial_number: Optional[str] = None
+    asset_tag: Optional[str] = None
+    os_name: Optional[str] = None
+    cpu_model: Optional[str] = None
+    cpu_cores: Optional[int] = None
+    ram_gb: Optional[int] = None
+    storage_summary: Optional[str] = None
+    disk_model: Optional[str] = None
+    disk_type: Optional[str] = "NVMe SSD"
+    disk_health_status: str = Field(default="healthy", description="healthy | warning | critical | unknown")
+    disk_health_pct: int = Field(default=100, ge=0, le=100)
+    disk_temp_c: Optional[int] = None
+    disk_bad_sectors: int = Field(default=0, ge=0)
+    disk_power_on_hours: int = Field(default=0, ge=0)
+    disk_detail: Optional[str] = None
+    purchase_date: Optional[str] = None
+    warranty_expiry: Optional[str] = None
+    report_source: str = Field(default="powershell_gpo")
+
