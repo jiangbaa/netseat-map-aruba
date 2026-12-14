@@ -1,70 +1,86 @@
 # =============================================================================
-# 正式環境網路設備探索清冊 (Aruba AOS-CX 6100 48P + 8100 24P 10G)
-# 待部署至正式內網後，複製為 devices_inventory.yaml 並於 .env 設定 DISCOVERY_MODE=production
-# 機敏帳密請一律透過環境變數注入，勿將明文密碼提交至版控
+# 正式環境網路設備探索清冊範例 (請複製為 devices_inventory.yaml 後依實際環境填寫)
+# 機敏帳密請一律透過 .env 環境變數注入，切勿將真實 IP / 帳密提交至公開版控
 # =============================================================================
 
+firewall:
+  - switch_id: FW-EDGE-01
+    hostname: fw-edge-01.example.local
+    mgmt_ip: 10.0.254.254
+    vendor: palo_alto
+    model: Enterprise Firewall
+    floor: Area-A
+    rack: Rack-01
+    api_key_env: PALO_ALTO_API_KEY
+
 core_switches:
-  - switch_id: CORE-8100-01
-    hostname: core-8100-01.corp.local
-    mgmt_ip: 10.10.254.1
-    vendor: aruba_aoscx           # Aruba AOS-CX (支援 Netmiko SSH 與 REST API v10.09+)
-    model: Aruba CX 8100-24XF4C (24x10G SFP+ / 4x40/100G)
+  - switch_id: SW-CORE-01
+    hostname: sw-core-01.example.local
+    mgmt_ip: 10.0.254.1
+    vendor: aruba_aoscx          # 支援 aruba_aoscx / cisco_ios
+    model: Core Switch 24P 10G
+    floor: Area-A
+    idf_room: MDF-Room-A
+    rack: Rack-01
     port_count: 24
     uplink_ports: 4
     poe_capable: false
     ssh_port: 22
     rest_api_port: 443
     snmp_version: "3"
-    arp_source: true              # 直接從 8100 Core Switch 擷取 show arp all-vrfs
+    arp_source: true
 
 access_switches:
-  - switch_id: SW-5F-6100-01
-    hostname: sw-5f-6100-01.corp.local
-    mgmt_ip: 10.10.254.11
+  - switch_id: SW-ACC-A1
+    hostname: sw-acc-a1.example.local
+    mgmt_ip: 10.0.254.11
     vendor: aruba_aoscx
-    model: Aruba CX 6100-48G-CL4-4SFP+ (48P PoE+ / 4x10G)
-    port_count: 48
-    uplink_ports: 4
+    model: Access Switch 48P PoE+
+    floor: Area-A
+    idf_room: MDF-Room-A
+    rack_count: 2
+    uplink_to: "SW-CORE-01:1/1/1,1/1/2"
     poe_capable: true
-    uplink_to: "CORE-8100-01:1/1/1,1/1/2"
-    ssh_port: 22
-    rest_api_port: 443
-    snmp_version: "3"
     enable_poe_control: true
 
-  - switch_id: SW-6F-6100-01
-    hostname: sw-6f-6100-01.corp.local
-    mgmt_ip: 10.10.254.21
+  - switch_id: SW-ACC-B1
+    hostname: sw-acc-b1.example.local
+    mgmt_ip: 10.0.254.12
     vendor: aruba_aoscx
-    model: Aruba CX 6100-48G-CL4-4SFP+ (48P PoE+ / 4x10G)
-    port_count: 48
-    uplink_ports: 4
+    model: Access Switch 48P PoE+
+    floor: Area-B
+    idf_room: IDF-Room-B
+    rack_count: 1
+    uplink_to: "SW-CORE-01:1/1/3,1/1/4"
     poe_capable: true
-    uplink_to: "CORE-8100-01:1/1/3,1/1/4"
-    ssh_port: 22
-    rest_api_port: 443
-    snmp_version: "3"
     enable_poe_control: true
 
 arp_and_dhcp_sources:
   aruba_8100_core_arp:
-    enabled: true                 # 優先使用 Aruba 8100 Core Switch 的 show arp all-vrfs
-    switch_id: CORE-8100-01
+    enabled: true
+    switch_id: SW-CORE-01
 
   palo_alto_firewall:
     enabled: false
-    host: 10.10.254.254
+    host: 10.0.254.254
     api_key_env: PALO_ALTO_API_KEY
     verify_ssl: false
 
   windows_dhcp:
     enabled: false
-    host: 10.10.1.10
+    host: 10.0.100.10
     winrm_user_env: WIN_DHCP_USER
     winrm_pass_env: WIN_DHCP_PASS
     scopes:
-      - "10.10.10.0"
-      - "10.10.20.0"
-      - "10.10.30.0"
-      - "10.10.50.0"
+      - "10.0.10.0"
+      - "10.0.20.0"
+      - "10.0.30.0"
+
+monitoring_and_logging:
+  nms_api:
+    enabled: false
+    url: "http://10.0.100.21/api_jsonrpc.php"
+    token_env: ZABBIX_API_TOKEN
+  gelf_log_server:
+    enabled: false
+    gelf_http_url: "http://10.0.100.22:12201/gelf"

@@ -1,6 +1,6 @@
-"""正式環境 SNMPv3 輪詢採集器範本（使用標準 IF-MIB / Q-BRIDGE-MIB / LLDP-MIB）。
+"""正式環境 SNMPv3 輪詢採集器（使用標準 IF-MIB / Q-BRIDGE-MIB / LLDP-MIB / PoE-MIB）。
 
-適用於每 5 分鐘高頻輪詢 Port Up/Down、介面速率與錯誤計數，降低交換器 SSH 連線負擔。
+適用於跨廠牌網管型交換器、防火牆與無線基地台之低負擔高速輪詢。
 """
 
 from __future__ import annotations
@@ -9,14 +9,17 @@ from dataclasses import dataclass
 from typing import Any
 
 
-# 標準網路設備 SNMP OID 對照表（跨廠牌通用）
 STANDARD_OIDS = {
-    "ifName": "1.3.6.1.2.1.31.1.1.1.1",           # 介面名稱 (如 1/1/1, Gi1/0/1)
-    "ifOperStatus": "1.3.6.1.2.1.2.2.1.8",        # 1=up, 2=down
-    "ifHighSpeed": "1.3.6.1.2.1.31.1.1.1.15",     # 速率 (Mbps)
-    "dot1qTpFdbPort": "1.3.6.1.2.1.17.7.1.2.2.1.2",  # VLAN + MAC -> Bridge Port
-    "lldpRemSysName": "1.0.8802.1.1.2.1.4.1.1.9",    # LLDP 鄰居主機名稱
-    "pethPsePortDetectionStatus": "1.3.6.1.2.1.105.1.1.1.6",  # PoE 供電狀態 (3=delivering)
+    "ifName": "1.3.6.1.2.1.31.1.1.1.1",
+    "ifAdminStatus": "1.3.6.1.2.1.2.2.1.7",
+    "ifOperStatus": "1.3.6.1.2.1.2.2.1.8",
+    "ifHighSpeed": "1.3.6.1.2.1.31.1.1.1.15",
+    "ifHCInOctets": "1.3.6.1.2.1.31.1.1.1.6",
+    "ifHCOutOctets": "1.3.6.1.2.1.31.1.1.1.10",
+    "ifInErrors": "1.3.6.1.2.1.2.2.1.14",
+    "dot1qTpFdbPort": "1.3.6.1.2.1.17.7.1.2.2.1.2",
+    "lldpRemSysName": "1.0.8802.1.1.2.1.4.1.1.9",
+    "pethPsePortDetectionStatus": "1.3.6.1.2.1.105.1.1.1.6",
 }
 
 
@@ -30,31 +33,67 @@ class SnmpV3Config:
 
 
 class SnmpSwitchPoller:
-    """SNMPv3 輪詢範本，正式環境搭配 pysnmp 執行高速非同步狀態同步。"""
+    """SNMPv3 非同步輪詢器，搭配 pysnmp v7 執行介面狀態、FDB MAC 表與 LLDP 鄰居探索。"""
 
     def __init__(self, cfg: SnmpV3Config) -> None:
         self.cfg = cfg
 
-    async def poll_interface_status(self) -> list[dict[str, Any]]:
-        """範例框架：部署至正式環境後取消下方註解即可連線實機 SNMPv3。"""
-        # ------------------------------------------------------------------
-        # 正式環境範例程式碼 (pysnmp v7 asyncio):
-        #
-        # from pysnmp.hlapi.v3arch.asyncio import (
-        #     SnmpEngine, UsmUserData, UdpTransportTarget, ContextData,
-        #     ObjectType, ObjectIdentity, walk_cmd, usmHMACSHAAuthProtocol, usmAesCfb128Protocol
-        # )
-        # auth = UsmUserData(
-        #     self.cfg.username, self.cfg.auth_key, self.cfg.priv_key,
-        #     authProtocol=usmHMACSHAAuthProtocol, privProtocol=usmAesCfb128Protocol
-        # )
-        # target = await UdpTransportTarget.create((self.cfg.host, self.cfg.port))
-        # async for err_ind, err_stat, _, var_binds in walk_cmd(
-        #     SnmpEngine(), auth, target, ContextData(),
-        #     ObjectType(ObjectIdentity(STANDARD_OIDS["ifOperStatus"]))
-        # ):
-        #     ...
-        # ------------------------------------------------------------------
-        raise NotImplementedError(
-            "SNMPv3 輪詢器目前為範本狀態；請於正式環境啟用 pysnmp 並填入 SNMPv3 憑證。"
+    async def walk_oid(self, oid: str) -> dict[str, str]:
+        from pysnmp.hlapi.v3arch.asyncio import (
+            ContextData,
+            ObjectIdentity,
+            ObjectType,
+            SnmpEngine,
+            UdpTransportTarget,
+            UsmUserData,
+            usmAesCfb128Protocol,
+            usmHMACSHAAuthProtocol,
+            walk_cmd,
         )
+
+        auth = UsmUserData(
+            self.cfg.username,
+            self.cfg.auth_key,
+            self.cfg.priv_key,
+            authProtocol=usmHMACSHAAuthProtocol,
+            privProtocol=usmAesCfb128Protocol,
+        )
+        target = await UdpTransportTarget.create((self.cfg.host, self.cfg.port))
+        engine = SnmpEngine()
+        results: dict[str, str] = {}
+
+        async for err_ind, err_stat, _, var_binds in walk_cmd(
+            engine,
+            auth,
+            target,
+            ContextData(),
+            ObjectType(ObjectIdentity(oid)),
+            lexicographicMode=False,
+        ):
+            if err_ind or err_stat:
+                break
+            for name, val in var_binds:
+                idx = str(name).replace(oid + ".", "")
+                results[idx] = str(val)
+        return results
+
+    async def poll_interface_status(self) -> list[dict[str, Any]]:
+        names = await self.walk_oid(STANDARD_OIDS["ifName"])
+        admin = await self.walk_oid(STANDARD_OIDS["ifAdminStatus"])
+        oper = await self.walk_oid(STANDARD_OIDS["ifOperStatus"])
+        speeds = await self.walk_oid(STANDARD_OIDS["ifHighSpeed"])
+
+        rows: list[dict[str, Any]] = []
+        for idx, if_name in names.items():
+            if not if_name.startswith("1/1/"):
+                continue
+            rows.append(
+                {
+                    "if_index": idx,
+                    "switch_port": if_name,
+                    "admin_status": "up" if admin.get(idx) == "1" else "down",
+                    "port_status": "up" if oper.get(idx) == "1" else "down",
+                    "speed_mbps": f"{speeds.get(idx, '0')}M",
+                }
+            )
+        return rows

@@ -1,10 +1,12 @@
-"""NetSeat Map FastAPI 主程式：提供座位拓撲 API、模擬/正式探索引擎、CSV 匯出與前端託管。"""
+"""NetSeat Map FastAPI 主程式：提供完整的 5 大核心模組 REST API、樓層圖上傳(含 CAD DXF 轉 SVG)、
+L2/L3 拓撲、機房機櫃視圖、埠位遠端控制、RCA 根因分析、資安阻斷、監控/日誌整合與報表匯出。"""
 
 from __future__ import annotations
 
 import asyncio
 import csv
 import io
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,21 +20,29 @@ from fastapi.staticfiles import StaticFiles
 from .config import settings
 from .database import db
 from .models import (
+    DeviceStatusSimRequest,
     PoeBounceRequest,
+    PortAdminStateRequest,
+    PortQuarantineRequest,
     SeatCreateRequest,
     SeatUpdateRequest,
+    SystemSettingsUpdateRequest,
     TriggerScanRequest,
     VlanChangeRequest,
 )
 from .services.discovery_service import DiscoveryService
+from .services.dxf_converter import dxf_to_svg
+from .services.graylog_client import send_gelf_log
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
+UPLOAD_DIR = Path(settings.upload_dir)
 
 SEAT_TOPOLOGY_SQL = """
 SELECT
     s.seat_id,
     s.floor,
     s.zone,
+    s.seat_type,
     s.pos_x,
     s.pos_y,
     s.jack_id,
@@ -43,7 +53,9 @@ SELECT
     e.title,
     e.ext_number,
     e.email,
+    e.ad_account,
     p.idf_room,
+    p.rack_name,
     p.patch_panel_pos,
     p.switch_id,
     p.switch_port,
@@ -51,15 +63,27 @@ SELECT
     nd.mgmt_ip AS switch_mgmt_ip,
     nd.vendor AS switch_vendor,
     nd.model AS switch_model,
+    nd.device_status AS switch_status,
+    ab.port_role,
+    ab.port_description,
     ab.mac_address,
+    ab.mac_vendor,
     ab.ip_address,
+    ab.dhcp_hostname,
     ab.vlan,
+    COALESCE(ab.admin_status, 'up') AS admin_status,
     COALESCE(ab.port_status, 'unpatched') AS port_status,
     ab.speed_mbps,
+    ab.rx_mbps,
+    ab.tx_mbps,
+    ab.utilization_pct,
+    ab.packet_loss_pct,
+    ab.crc_errors,
     ab.lldp_device_type,
     ab.lldp_neighbor,
     ab.poe_status,
     ab.poe_watts,
+    ab.quarantined AS quarantined,
     ab.anomaly_flag AS anomaly_flag,
     ab.anomaly_reason,
     ab.last_seen
@@ -70,6 +94,8 @@ LEFT JOIN network_devices nd ON nd.switch_id = p.switch_id
 LEFT JOIN active_bindings ab ON ab.switch_id = p.switch_id AND ab.switch_port = p.switch_port
 """
 
+FLOOR_ORDER = {"Area-A": 1, "Area-B": 2}
+
 discovery_service: DiscoveryService | None = None
 
 
@@ -78,32 +104,41 @@ def _now_iso() -> str:
 
 
 def _normalize_row(row: dict[str, Any]) -> dict[str, Any]:
-    """統一 PostgreSQL 與 SQLite 回傳的欄位型別（bool / str / float）。"""
+    """統一 PostgreSQL 與 SQLite 回傳的欄位型別並計算座位健康燈號。"""
     out = dict(row)
     out["anomaly_flag"] = bool(out.get("anomaly_flag"))
-    if out.get("pos_x") is not None:
-        out["pos_x"] = float(out["pos_x"])
-    if out.get("pos_y") is not None:
-        out["pos_y"] = float(out["pos_y"])
-    if out.get("poe_watts") is not None:
-        out["poe_watts"] = float(out["poe_watts"])
+    out["quarantined"] = bool(out.get("quarantined"))
+    for num_key in ("pos_x", "pos_y", "poe_watts", "rx_mbps", "tx_mbps", "utilization_pct", "packet_loss_pct"):
+        if out.get(num_key) is not None:
+            out[num_key] = float(out[num_key])
     for key in ("mac_address", "expected_mac", "ip_address", "switch_mgmt_ip", "last_seen"):
         if out.get(key) is not None:
             out[key] = str(out[key])
-    # 計算燈號狀態：anomaly(黃) / normal(綠) / down(紅) / vacant(灰)
-    if out["anomaly_flag"]:
+
+    if out.get("switch_status") == "down":
+        out["health_status"] = "down"
+        out["anomaly_reason"] = f"所屬交換器 {out.get('switch_id')} 離線"
+    elif out["quarantined"]:
+        out["health_status"] = "blocked"
+    elif out["anomaly_flag"]:
         out["health_status"] = "anomaly"
+    elif out.get("port_status") == "admin-down" or out.get("admin_status") == "down":
+        out["health_status"] = "blocked"
     elif out.get("port_status") == "up":
         out["health_status"] = "normal"
-    elif out.get("emp_id") or out.get("jack_id"):
-        out["health_status"] = "down" if out.get("emp_id") else "vacant"
+    elif out.get("emp_id") or out.get("seat_type") in ("meeting", "printer"):
+        out["health_status"] = "down"
     else:
         out["health_status"] = "vacant"
     return out
 
 
+def _port_sort_key(port_name: str) -> tuple[int, ...]:
+    nums = [int(x) for x in re.findall(r"\d+", str(port_name))]
+    return tuple(nums) if nums else (9999,)
+
+
 async def _background_scanner_loop() -> None:
-    """背景定時探索任務（正式環境每 5~10 分鐘執行，Mock 模式可隨時手動觸發）。"""
     while True:
         await asyncio.sleep(max(60, settings.scan_interval_seconds))
         if discovery_service is not None:
@@ -116,6 +151,7 @@ async def _background_scanner_loop() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global discovery_service
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     db.init_mock_sqlite_if_empty()
     discovery_service = DiscoveryService(db)
     task = asyncio.create_task(_background_scanner_loop())
@@ -126,8 +162,8 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="NetSeat Map — 企業互動式座位圖與實體網路拓撲系統",
-    version="1.0.0-template",
+    title="NetSeat Map — 企業網路座位與 L2/L3 實體拓撲系統",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -141,34 +177,132 @@ app.add_middleware(
 
 @app.get("/api/health")
 def health_check() -> dict[str, Any]:
+    total_floors = db.fetch_one("SELECT COUNT(*) AS c FROM floorplans") or {"c": 0}
+    total_seats = db.fetch_one("SELECT COUNT(*) AS c FROM seats") or {"c": 0}
+    total_emps = db.fetch_one("SELECT COUNT(*) AS c FROM employees") or {"c": 0}
+    total_devs = db.fetch_one("SELECT COUNT(*) AS c FROM network_devices") or {"c": 0}
+    rogues = db.fetch_one("SELECT COUNT(*) AS c FROM active_bindings WHERE anomaly_flag = ?", (True if db.is_postgres else 1,)) or {"c": 0}
     return {
         "status": "ok",
+        "version": "2.0.0",
         "discovery_mode": settings.discovery_mode,
         "database_engine": "postgresql" if db.is_postgres else "sqlite-mock",
         "scan_interval_seconds": settings.scan_interval_seconds,
+        "environment_summary": {
+            "floors_units": int(total_floors["c"]),
+            "total_seats": int(total_seats["c"]),
+            "total_employees": int(total_emps["c"]),
+            "total_devices": int(total_devs["c"]),
+            "active_rogues": int(rogues["c"]),
+        },
+        "integrations": {
+            "zabbix_url": settings.zabbix_url or "未設定（模擬模式）",
+            "zabbix_enabled": db.get_setting("zabbix_enabled", "true").lower() == "true",
+            "graylog_gelf_url": settings.graylog_gelf_url or "未設定（本機預覽模式）",
+            "graylog_enabled": db.get_setting("graylog_enabled", "true").lower() == "true",
+            "win2025_dc": settings.win_ad_host or "未設定",
+            "palo_alto_host": settings.palo_alto_host or "未設定",
+        },
     }
 
 
+# =============================================================================
+# 1. 空間與樓層平面圖 API（含 PNG/SVG/JPG/CAD DXF 匯入與持久化）
+# =============================================================================
+
 @app.get("/api/floors")
 def list_floors() -> list[dict[str, Any]]:
-    floors = db.fetch_all("SELECT floor, display_name, image_url, width_px, height_px FROM floorplans ORDER BY floor")
+    floors = db.fetch_all("SELECT * FROM floorplans")
+    floors.sort(key=lambda x: FLOOR_ORDER.get(x["floor"], 99))
     for fl in floors:
         seats = [_normalize_row(r) for r in db.fetch_all(SEAT_TOPOLOGY_SQL + " WHERE s.floor = ?", (fl["floor"],))]
+        aps = db.fetch_all(
+            "SELECT switch_id, hostname, mgmt_ip, model, device_status, pos_x, pos_y, connected_clients, parent_device_id, parent_port "
+            "FROM network_devices WHERE floor = ? AND device_role = 'wireless_ap' ORDER BY switch_id",
+            (fl["floor"],),
+        )
+        for ap in aps:
+            ap["pos_x"] = float(ap["pos_x"]) if ap.get("pos_x") is not None else 50.0
+            ap["pos_y"] = float(ap["pos_y"]) if ap.get("pos_y") is not None else 50.0
+            ap_port = db.fetch_one(
+                "SELECT poe_watts, poe_status, port_status, rx_mbps, tx_mbps FROM active_bindings WHERE switch_id = ? AND switch_port = ?",
+                (ap["parent_device_id"], ap["parent_port"]),
+            )
+            ap["poe_watts"] = float(ap_port["poe_watts"]) if ap_port and ap_port.get("poe_watts") else 0.0
+            ap["poe_status"] = ap_port["poe_status"] if ap_port else "off"
+            ap["port_status"] = ap_port["port_status"] if ap_port else "down"
+
+        fl["aps"] = aps
         fl["stats"] = {
             "total": len(seats),
+            "employees": sum(1 for s in seats if s.get("emp_id")),
             "normal": sum(1 for s in seats if s["health_status"] == "normal"),
             "anomaly": sum(1 for s in seats if s["health_status"] == "anomaly"),
+            "blocked": sum(1 for s in seats if s["health_status"] == "blocked"),
             "down": sum(1 for s in seats if s["health_status"] == "down"),
             "vacant": sum(1 for s in seats if s["health_status"] == "vacant"),
+            "ap_count": len(aps),
+            "wireless_clients": sum(int(a.get("connected_clients") or 0) for a in aps),
         }
     return floors
 
 
+@app.post("/api/floors/{floor}/image")
+async def upload_floorplan_image(floor: str, file: UploadFile = File(...)) -> dict[str, Any]:
+    """上傳樓層平面圖（支援 PNG、JPG、SVG 與 CAD .dxf 自動轉 SVG）並持久化儲存。"""
+    exists = db.fetch_one("SELECT floor FROM floorplans WHERE floor = ?", (floor,))
+    if not exists:
+        raise HTTPException(status_code=404, detail=f"找不到樓層單位 {floor}")
+
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    orig_name = file.filename or "floorplan.png"
+    ext = Path(orig_name).suffix.lower()
+    raw_bytes = await file.read()
+    safe_floor = re.sub(r"[^A-Za-z0-9_-]", "_", floor)
+
+    if ext == ".dxf":
+        svg_text = dxf_to_svg(raw_bytes.decode("utf-8", errors="ignore"))
+        out_name = f"floor_{safe_floor}.svg"
+        (UPLOAD_DIR / out_name).write_text(svg_text, encoding="utf-8")
+        converted = True
+    elif ext in (".png", ".jpg", ".jpeg", ".svg", ".webp"):
+        out_name = f"floor_{safe_floor}{ext}"
+        (UPLOAD_DIR / out_name).write_bytes(raw_bytes)
+        converted = False
+    else:
+        raise HTTPException(status_code=400, detail="僅支援 PNG / JPG / SVG / CAD (.dxf) 平面圖格式")
+
+    image_url = f"/static/uploads/{out_name}?t={int(datetime.now().timestamp())}"
+    db.execute("UPDATE floorplans SET image_url = ?, updated_at = ? WHERE floor = ?", (image_url, _now_iso(), floor))
+    assert discovery_service is not None
+    discovery_service.log_audit(
+        "floorplan_upload",
+        "it-admin",
+        floor,
+        f"上傳 {floor} 樓層平面圖 ({orig_name}{' -> 自動轉換為 SVG' if converted else ''})",
+        "info",
+    )
+    return {"status": "ok", "floor": floor, "image_url": image_url, "dxf_converted": converted}
+
+
+@app.delete("/api/floors/{floor}/image")
+def reset_floorplan_image(floor: str) -> dict[str, Any]:
+    """恢復使用系統內建的建築向量平面圖。"""
+    db.execute("UPDATE floorplans SET image_url = NULL, updated_at = ? WHERE floor = ?", (_now_iso(), floor))
+    return {"status": "ok", "floor": floor, "image_url": None}
+
+
+# =============================================================================
+# 2. 座位、人員與資訊插座 CRUD + 雙向搜尋 API
+# =============================================================================
+
 @app.get("/api/seats")
 def list_seats(
     floor: str | None = Query(default=None),
-    q: str | None = Query(default=None, description="支援姓名/分機/座位/資訊座/IP/MAC/Switch Port 反查"),
-    status: str | None = Query(default=None, description="normal / anomaly / down / vacant"),
+    dept: str | None = Query(default=None),
+    vlan: int | None = Query(default=None),
+    q: str | None = Query(default=None, description="雙向反查：姓名/分機/座位/資訊座/IP/MAC/Switch Port"),
+    status: str | None = Query(default=None),
 ) -> list[dict[str, Any]]:
     if floor:
         rows = db.fetch_all(SEAT_TOPOLOGY_SQL + " WHERE s.floor = ? ORDER BY s.seat_id", (floor,))
@@ -176,33 +310,21 @@ def list_seats(
         rows = db.fetch_all(SEAT_TOPOLOGY_SQL + " ORDER BY s.floor, s.seat_id")
 
     items = [_normalize_row(r) for r in rows]
-
     if status and status != "all":
         items = [it for it in items if it["health_status"] == status]
+    if dept and dept != "all":
+        items = [it for it in items if (it.get("dept") or "") == dept]
+    if vlan is not None:
+        items = [it for it in items if it.get("vlan") == vlan]
 
     if q:
         needle = q.strip().lower()
-        searchable_fields = (
-            "seat_id",
-            "zone",
-            "emp_id",
-            "emp_name",
-            "dept",
-            "ext_number",
-            "jack_id",
-            "switch_id",
-            "switch_port",
-            "mac_address",
-            "expected_mac",
-            "ip_address",
-            "lldp_neighbor",
+        searchable = (
+            "seat_id", "floor", "zone", "emp_id", "emp_name", "dept", "ext_number", "ad_account",
+            "jack_id", "patch_panel_pos", "switch_id", "switch_port", "mac_address", "expected_mac",
+            "ip_address", "dhcp_hostname", "lldp_neighbor",
         )
-        items = [
-            it
-            for it in items
-            if any(needle in str(it.get(f) or "").lower() for f in searchable_fields)
-        ]
-
+        items = [it for it in items if any(needle in str(it.get(f) or "").lower() for f in searchable)]
     return items
 
 
@@ -220,13 +342,30 @@ def create_seat(payload: SeatCreateRequest) -> dict[str, Any]:
     if exists:
         raise HTTPException(status_code=409, detail=f"座位 {payload.seat_id} 已存在")
     now = _now_iso()
+    fl = db.fetch_one("SELECT idf_room FROM floorplans WHERE floor = ?", (payload.floor,))
+    idf_room = fl["idf_room"] if fl else f"{payload.floor}-IDF"
+
+    if payload.jack_id and payload.switch_id and payload.switch_port:
+        db.execute(
+            """INSERT INTO patch_panels (jack_id, idf_room, patch_panel_pos, switch_id, switch_port, notes)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT (jack_id) DO UPDATE SET
+               patch_panel_pos = EXCLUDED.patch_panel_pos, switch_id = EXCLUDED.switch_id, switch_port = EXCLUDED.switch_port""",
+            (payload.jack_id, idf_room, payload.patch_panel_pos or "PP2-NEW", payload.switch_id, payload.switch_port, f"座位 {payload.seat_id}"),
+        )
+
     db.execute(
-        "INSERT INTO seats (seat_id, floor, zone, pos_x, pos_y, jack_id, expected_mac, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (payload.seat_id, payload.floor, payload.zone, payload.pos_x, payload.pos_y, payload.jack_id, payload.expected_mac, now),
+        "INSERT INTO seats (seat_id, floor, zone, seat_type, pos_x, pos_y, jack_id, expected_mac, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (payload.seat_id, payload.floor, payload.zone, payload.seat_type, payload.pos_x, payload.pos_y, payload.jack_id, payload.expected_mac, now),
     )
-    db.execute(
-        "INSERT INTO audit_logs (event_type, operator, target_ref, detail, severity, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        ("seat_create", "it-admin", payload.seat_id, f"於 {payload.floor} ({payload.pos_x:.1f}%, {payload.pos_y:.1f}%) 新增座位節點", "info", now),
+    assert discovery_service is not None
+    discovery_service.log_audit(
+        "seat_create",
+        "it-admin",
+        payload.seat_id,
+        f"於 {payload.floor} ({payload.pos_x:.1f}%, {payload.pos_y:.1f}%) 新增座位節點",
+        "info",
     )
     return get_seat(payload.seat_id)
 
@@ -241,36 +380,267 @@ def update_seat(seat_id: str, payload: SeatUpdateRequest) -> dict[str, Any]:
     new_x = payload.pos_x if payload.pos_x is not None else existing["pos_x"]
     new_y = payload.pos_y if payload.pos_y is not None else existing["pos_y"]
     new_zone = payload.zone if payload.zone is not None else existing["zone"]
+    new_type = payload.seat_type if payload.seat_type is not None else existing["seat_type"]
     new_jack = payload.jack_id if payload.jack_id is not None else existing["jack_id"]
     new_expected_mac = payload.expected_mac if payload.expected_mac is not None else existing["expected_mac"]
 
+    if new_jack and payload.switch_id and payload.switch_port:
+        fl = db.fetch_one("SELECT idf_room FROM floorplans WHERE floor = ?", (existing["floor"],))
+        idf_room = fl["idf_room"] if fl else f"{existing['floor']}-IDF"
+        db.execute(
+            """INSERT INTO patch_panels (jack_id, idf_room, patch_panel_pos, switch_id, switch_port)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT (jack_id) DO UPDATE SET
+               patch_panel_pos = COALESCE(EXCLUDED.patch_panel_pos, patch_panels.patch_panel_pos),
+               switch_id = EXCLUDED.switch_id,
+               switch_port = EXCLUDED.switch_port""",
+            (new_jack, idf_room, payload.patch_panel_pos, payload.switch_id, payload.switch_port),
+        )
+
     db.execute(
-        "UPDATE seats SET pos_x = ?, pos_y = ?, zone = ?, jack_id = ?, expected_mac = ?, updated_at = ? WHERE seat_id = ?",
-        (new_x, new_y, new_zone, new_jack or None, new_expected_mac or None, now, seat_id),
+        "UPDATE seats SET pos_x = ?, pos_y = ?, zone = ?, seat_type = ?, jack_id = ?, expected_mac = ?, updated_at = ? WHERE seat_id = ?",
+        (new_x, new_y, new_zone, new_type, new_jack or None, new_expected_mac or None, now, seat_id),
     )
 
+    assert discovery_service is not None
     if payload.emp_name is not None:
-        current_emp = db.fetch_one("SELECT emp_id FROM employees WHERE seat_id = ?", (seat_id,))
+        current_emp = db.fetch_one("SELECT emp_id, name FROM employees WHERE seat_id = ?", (seat_id,))
         if payload.emp_name.strip() == "":
             if current_emp:
                 db.execute("UPDATE employees SET seat_id = NULL, updated_at = ? WHERE emp_id = ?", (now, current_emp["emp_id"]))
+                discovery_service.record_history(
+                    "seat_move",
+                    f"釋出座位 {seat_id}（原同仁：{current_emp['name']}）",
+                    seat_id=seat_id,
+                    old_value=current_emp["name"],
+                    new_value="空位",
+                )
         elif current_emp:
             db.execute(
                 "UPDATE employees SET name = ?, dept = COALESCE(?, dept), ext_number = COALESCE(?, ext_number), updated_at = ? WHERE emp_id = ?",
                 (payload.emp_name.strip(), payload.dept, payload.ext_number, now, current_emp["emp_id"]),
             )
+            if current_emp["name"] != payload.emp_name.strip():
+                discovery_service.record_history(
+                    "seat_move",
+                    f"座位 {seat_id} 變更使用人員：{current_emp['name']} → {payload.emp_name.strip()}",
+                    seat_id=seat_id,
+                    old_value=current_emp["name"],
+                    new_value=payload.emp_name.strip(),
+                )
         else:
             emp_id = payload.emp_id or f"E{int(datetime.now().timestamp()) % 9000 + 1000}"
             db.execute(
                 "INSERT INTO employees (emp_id, name, dept, title, ext_number, seat_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (emp_id, payload.emp_name.strip(), payload.dept or "未指定部門", payload.title or "同仁", payload.ext_number, seat_id, now),
             )
+            discovery_service.record_history(
+                "seat_move",
+                f"座位 {seat_id} 指派新同仁：{payload.emp_name.strip()}",
+                seat_id=seat_id,
+                old_value="空位",
+                new_value=payload.emp_name.strip(),
+            )
 
-    db.execute(
-        "INSERT INTO audit_logs (event_type, operator, target_ref, detail, severity, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        ("seat_move", "it-admin", seat_id, f"更新座位 {seat_id} 座標 ({float(new_x):.1f}%, {float(new_y):.1f}%) / 綁定資訊", "info", now),
+    discovery_service.log_audit(
+        "seat_update",
+        "it-admin",
+        seat_id,
+        f"更新座位 {seat_id} 座標 ({float(new_x):.1f}%, {float(new_y):.1f}%) / 資訊座與人員綁定",
+        "info",
     )
     return get_seat(seat_id)
+
+
+@app.delete("/api/seats/{seat_id}")
+def delete_seat(seat_id: str) -> dict[str, Any]:
+    existing = db.fetch_one("SELECT seat_id FROM seats WHERE seat_id = ?", (seat_id,))
+    if not existing:
+        raise HTTPException(status_code=404, detail=f"找不到座位 {seat_id}")
+    db.execute("UPDATE employees SET seat_id = NULL WHERE seat_id = ?", (seat_id,))
+    db.execute("DELETE FROM seats WHERE seat_id = ?", (seat_id,))
+    assert discovery_service is not None
+    discovery_service.log_audit("seat_delete", "it-admin", seat_id, f"刪除座位節點 {seat_id}", "warning")
+    return {"status": "ok", "deleted": seat_id}
+
+
+# =============================================================================
+# 3. L2/L3 拓撲圖、機房機櫃視圖與 RCA 根因分析 API
+# =============================================================================
+
+@app.get("/api/topology")
+def get_network_topology() -> dict[str, Any]:
+    """回傳完整 L2/L3 網路拓撲節點與連線（含即時頻寬利用率、封包遺失率與各單位座位數）。"""
+    devs = db.fetch_all("SELECT * FROM network_devices ORDER BY device_role, switch_id")
+    bindings = db.fetch_all("SELECT * FROM active_bindings")
+    seats = [_normalize_row(r) for r in db.fetch_all(SEAT_TOPOLOGY_SQL)]
+
+    bindings_by_sw: dict[str, list[dict[str, Any]]] = {}
+    for b in bindings:
+        bindings_by_sw.setdefault(b["switch_id"], []).append(b)
+
+    seats_by_sw: dict[str, list[dict[str, Any]]] = {}
+    for s in seats:
+        if s.get("switch_id"):
+            seats_by_sw.setdefault(s["switch_id"], []).append(s)
+
+    nodes: list[dict[str, Any]] = []
+    edges: list[dict[str, Any]] = []
+
+    for d in devs:
+        sid = d["switch_id"]
+        sw_ports = bindings_by_sw.get(sid, [])
+        sw_seats = seats_by_sw.get(sid, [])
+        node = {
+            "id": sid,
+            "hostname": d["hostname"],
+            "mgmt_ip": str(d["mgmt_ip"]),
+            "vendor": d["vendor"],
+            "model": d["model"],
+            "os_version": d.get("os_version"),
+            "device_role": d["device_role"],
+            "floor": d.get("floor"),
+            "idf_room": d.get("idf_room"),
+            "rack_name": d.get("rack_name"),
+            "rack_unit": d.get("rack_unit"),
+            "parent_device_id": d.get("parent_device_id"),
+            "uplink_port": d.get("uplink_port"),
+            "parent_port": d.get("parent_port"),
+            "device_status": d.get("device_status") or "up",
+            "cpu_pct": float(d.get("cpu_pct") or 0.0),
+            "mem_pct": float(d.get("mem_pct") or 0.0),
+            "connected_clients": int(d.get("connected_clients") or 0),
+            "ports_up": sum(1 for p in sw_ports if p["port_status"] == "up"),
+            "ports_total": len(sw_ports),
+            "anomalies": sum(1 for p in sw_ports if bool(p["anomaly_flag"])),
+            "seats_count": len(sw_seats),
+            "employees_count": sum(1 for s in sw_seats if s.get("emp_id")),
+            "poe_watts": round(sum(float(p["poe_watts"] or 0.0) for p in sw_ports), 1),
+        }
+        nodes.append(node)
+
+        if d.get("parent_device_id"):
+            # 找出對應連線的最高負載 / 封包遺失率
+            parent_ports = [p.strip() for p in str(d.get("parent_port") or "").split(",") if p.strip()]
+            matched_bindings = [
+                b for b in bindings_by_sw.get(d["parent_device_id"], [])
+                if b["switch_port"] in parent_ports
+            ]
+            max_util = max((float(b.get("utilization_pct") or 0.0) for b in matched_bindings), default=0.0)
+            max_loss = max((float(b.get("packet_loss_pct") or 0.0) for b in matched_bindings), default=0.0)
+            total_rx = round(sum(float(b.get("rx_mbps") or 0.0) for b in matched_bindings), 1)
+            total_tx = round(sum(float(b.get("tx_mbps") or 0.0) for b in matched_bindings), 1)
+            link_speed = matched_bindings[0]["speed_mbps"] if matched_bindings else d.get("port_speed_spec")
+            link_status = "down" if (d.get("device_status") == "down") else "up"
+            edges.append(
+                {
+                    "source": d["parent_device_id"],
+                    "target": sid,
+                    "source_port": d.get("parent_port"),
+                    "target_port": d.get("uplink_port"),
+                    "speed": link_speed,
+                    "status": link_status,
+                    "utilization_pct": max_util,
+                    "packet_loss_pct": max_loss,
+                    "rx_mbps": total_rx,
+                    "tx_mbps": total_tx,
+                    "congested": max_util >= float(db.get_setting("traffic_warn_pct", "75")) or max_loss >= float(db.get_setting("packet_loss_warn_pct", "0.5")),
+                }
+            )
+
+    assert discovery_service is not None
+    rca_by_device: dict[str, Any] = {}
+    for d in devs:
+        try:
+            rca_by_device[d["switch_id"]] = discovery_service.analyze_device_impact(d["switch_id"])
+        except Exception:
+            pass
+
+    return {"nodes": nodes, "edges": edges, "rca_by_device": rca_by_device}
+
+
+@app.get("/api/racks")
+def list_mdf_idf_racks() -> list[dict[str, Any]]:
+    """回傳各區域機房機櫃配置（支援單機櫃與雙機櫃伺服器配置）。"""
+    floors = db.fetch_all("SELECT * FROM floorplans")
+    floors.sort(key=lambda x: FLOOR_ORDER.get(x["floor"], 99))
+    devs = db.fetch_all("SELECT * FROM network_devices WHERE device_role != 'wireless_ap' ORDER BY rack_unit DESC")
+    pp_counts = db.fetch_all("SELECT idf_room, COUNT(*) AS jacks FROM patch_panels GROUP BY idf_room")
+    pp_map = {r["idf_room"]: int(r["jacks"]) for r in pp_counts}
+
+    rooms: list[dict[str, Any]] = []
+    for fl in floors:
+        fl_devs = [d for d in devs if d.get("floor") == fl["floor"]]
+        racks_grouped: dict[str, list[dict[str, Any]]] = {}
+        for d in fl_devs:
+            rname = d.get("rack_name") or "Rack-01 (樓層網路櫃)"
+            racks_grouped.setdefault(rname, []).append(
+                {
+                    "switch_id": d["switch_id"],
+                    "hostname": d["hostname"],
+                    "mgmt_ip": str(d["mgmt_ip"]),
+                    "model": d["model"],
+                    "os_version": d.get("os_version"),
+                    "device_role": d["device_role"],
+                    "rack_unit": d.get("rack_unit") or "U10",
+                    "device_status": d.get("device_status") or "up",
+                    "cpu_pct": float(d.get("cpu_pct") or 0.0),
+                    "mem_pct": float(d.get("mem_pct") or 0.0),
+                }
+            )
+        rooms.append(
+            {
+                "floor": fl["floor"],
+                "idf_room": fl["idf_room"],
+                "display_name": fl["display_name"],
+                "rack_count": int(fl["rack_count"]),
+                "patch_jacks_count": pp_map.get(fl["idf_room"], 0),
+                "racks": [{"rack_name": k, "devices": v} for k, v in sorted(racks_grouped.items())],
+            }
+        )
+    return rooms
+
+
+@app.get("/api/rca/impact/{device_id}")
+def get_rca_impact(device_id: str) -> dict[str, Any]:
+    """根因分析與影響評估 (RCA)：計算設備斷線將影響哪些下游交換器、AP、伺服器、座位與部門。"""
+    assert discovery_service is not None
+    try:
+        return discovery_service.analyze_device_impact(device_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/devices/{device_id}/simulate-status")
+def simulate_device_status(device_id: str, payload: DeviceStatusSimRequest) -> dict[str, Any]:
+    """模擬設備斷線/恢復（用於實測根因分析、座位圖紅燈告警與拓撲連動）。"""
+    dev = db.fetch_one("SELECT * FROM network_devices WHERE switch_id = ?", (device_id,))
+    if not dev:
+        raise HTTPException(status_code=404, detail=f"找不到設備 {device_id}")
+    st = payload.status.lower()
+    if st not in ("up", "down", "degraded"):
+        raise HTTPException(status_code=400, detail="狀態必須為 up / down / degraded")
+    db.execute("UPDATE network_devices SET device_status = ? WHERE switch_id = ?", (st, device_id))
+    assert discovery_service is not None
+    discovery_service.log_audit(
+        "device_status_sim",
+        payload.operator,
+        device_id,
+        f"設備 {device_id} ({dev['model']}) 狀態變更為 {st.upper()}",
+        "critical" if st == "down" else "info",
+    )
+    impact = discovery_service.analyze_device_impact(device_id)
+    return {"status": "ok", "device_id": device_id, "device_status": st, "impact": impact}
+
+
+# =============================================================================
+# 4. 遠端埠位控制 API (Port Enable/Disable, PoE Bounce, VLAN, Quarantine)
+# =============================================================================
+
+@app.post("/api/ports/{switch_id}/{switch_port:path}/admin-state")
+def set_port_admin_state(switch_id: str, switch_port: str, payload: PortAdminStateRequest) -> dict[str, Any]:
+    assert discovery_service is not None
+    return discovery_service.set_port_admin_state(switch_id, switch_port, payload.enabled, payload.operator, payload.reason)
 
 
 @app.post("/api/ports/{switch_id}/{switch_port:path}/poe-bounce")
@@ -288,24 +658,36 @@ def change_port_vlan(switch_id: str, switch_port: str, payload: VlanChangeReques
     return discovery_service.change_vlan(switch_id, switch_port, payload.vlan, payload.operator, payload.reason)
 
 
+@app.post("/api/ports/{switch_id}/{switch_port:path}/quarantine")
+def quarantine_port(switch_id: str, switch_port: str, payload: PortQuarantineRequest) -> dict[str, Any]:
+    assert discovery_service is not None
+    return discovery_service.quarantine_port(
+        switch_id, switch_port, payload.quarantine, payload.mode, payload.operator, payload.reason
+    )
+
+
 @app.post("/api/discovery/scan")
 def trigger_discovery_scan(payload: TriggerScanRequest) -> dict[str, Any]:
     assert discovery_service is not None
     return discovery_service.run_full_scan(simulate_event=payload.simulate_event, operator=payload.operator)
 
 
-def _port_sort_key(port_name: str) -> tuple[int, ...]:
-    nums = [int(x) for x in port_name.replace("Gi", "").split("/") if x.isdigit()]
-    return tuple(nums) if nums else (9999,)
-
+# =============================================================================
+# 5. 設備清冊、交換器面板、資安中心、流量預警與歷史稽核 API
+# =============================================================================
 
 @app.get("/api/devices")
 def list_network_devices() -> list[dict[str, Any]]:
-    devices = db.fetch_all("SELECT * FROM network_devices ORDER BY CASE WHEN device_role = 'core_switch' THEN 0 ELSE 1 END, switch_id")
+    role_order = {"firewall": 0, "core_switch": 1, "access_switch": 2, "wireless_ap": 3, "server": 4}
+    devices = db.fetch_all("SELECT * FROM network_devices")
+    devices.sort(key=lambda d: (role_order.get(d["device_role"], 9), FLOOR_ORDER.get(d.get("floor") or "", 99), d["switch_id"]))
     for dev in devices:
         dev["poe_capable"] = bool(dev.get("poe_capable"))
+        dev["cpu_pct"] = float(dev.get("cpu_pct") or 0.0)
+        dev["mem_pct"] = float(dev.get("mem_pct") or 0.0)
+        dev["mgmt_ip"] = str(dev["mgmt_ip"])
         ports = db.fetch_all(
-            "SELECT port_status, anomaly_flag, poe_watts, port_role FROM active_bindings WHERE switch_id = ?",
+            "SELECT port_status, anomaly_flag, poe_watts, port_role, utilization_pct FROM active_bindings WHERE switch_id = ?",
             (dev["switch_id"],),
         )
         dev["stats"] = {
@@ -314,38 +696,34 @@ def list_network_devices() -> list[dict[str, Any]]:
             "ports_down": sum(1 for p in ports if p["port_status"] != "up"),
             "ports_anomaly": sum(1 for p in ports if bool(p["anomaly_flag"])),
             "poe_watts_total": round(sum(float(p["poe_watts"] or 0.0) for p in ports), 1),
+            "max_util_pct": round(max((float(p["utilization_pct"] or 0.0) for p in ports), default=0.0), 1),
         }
     return devices
 
 
+@app.get("/api/devices/all/ports")
+def list_all_device_ports() -> dict[str, Any]:
+    """一次回傳所有納管交換器之完整實體埠矩陣。"""
+    switches = db.fetch_all(
+        "SELECT switch_id FROM network_devices WHERE device_role IN ('core_switch', 'access_switch') ORDER BY switch_id"
+    )
+    return {s["switch_id"]: list_device_ports(s["switch_id"]) for s in switches}
+
+
 @app.get("/api/devices/{switch_id}/ports")
 def list_device_ports(switch_id: str) -> dict[str, Any]:
-    """回傳單台交換器（如 Aruba 6100 48P 或 Aruba 8100 24P 10G）所有實體埠與座位綁定狀態。"""
     dev = db.fetch_one("SELECT * FROM network_devices WHERE switch_id = ?", (switch_id,))
     if not dev:
         raise HTTPException(status_code=404, detail=f"找不到網路設備 {switch_id}")
     dev["poe_capable"] = bool(dev.get("poe_capable"))
+    dev["mgmt_ip"] = str(dev["mgmt_ip"])
 
     rows = db.fetch_all(
         """
         SELECT
-            ab.switch_id,
-            ab.switch_port,
-            ab.port_role,
-            ab.port_description,
-            ab.mac_address,
-            ab.ip_address,
-            ab.vlan,
-            ab.port_status,
-            ab.speed_mbps,
-            ab.lldp_device_type,
-            ab.lldp_neighbor,
-            ab.poe_status,
-            ab.poe_watts,
-            ab.anomaly_flag AS anomaly_flag,
-            ab.anomaly_reason,
-            ab.last_seen,
+            ab.*,
             p.jack_id,
+            p.patch_panel_pos,
             s.seat_id,
             s.floor,
             e.name AS emp_name,
@@ -363,7 +741,9 @@ def list_device_ports(switch_id: str) -> dict[str, Any]:
     for r in rows:
         item = dict(r)
         item["anomaly_flag"] = bool(item["anomaly_flag"])
-        item["poe_watts"] = float(item["poe_watts"] or 0.0)
+        item["quarantined"] = bool(item.get("quarantined"))
+        for nk in ("poe_watts", "rx_mbps", "tx_mbps", "utilization_pct", "packet_loss_pct"):
+            item[nk] = float(item.get(nk) or 0.0)
         for k in ("mac_address", "ip_address", "last_seen"):
             if item.get(k) is not None:
                 item[k] = str(item[k])
@@ -373,23 +753,130 @@ def list_device_ports(switch_id: str) -> dict[str, Any]:
     return {"device": dev, "ports": ports}
 
 
+@app.get("/api/security/rogues")
+def list_rogue_devices() -> list[dict[str, Any]]:
+    """列出所有非法接入 / 未授權 MAC / 隔離中埠位。"""
+    rows = db.fetch_all(
+        SEAT_TOPOLOGY_SQL + " WHERE ab.anomaly_flag = ? OR ab.quarantined = ? ORDER BY s.floor, s.seat_id",
+        (True if db.is_postgres else 1, True if db.is_postgres else 1),
+    )
+    return [_normalize_row(r) for r in rows]
+
+
+@app.get("/api/monitoring/traffic")
+def get_traffic_monitoring() -> dict[str, Any]:
+    """回傳 Zabbix 整合的鏈路流量與瓶頸預警清單（上行鏈路 + 高負載/高封包遺失埠位）。"""
+    warn_pct = float(db.get_setting("traffic_warn_pct", "75"))
+    loss_warn = float(db.get_setting("packet_loss_warn_pct", "0.5"))
+    rows = db.fetch_all(
+        """
+        SELECT ab.switch_id, ab.switch_port, ab.port_role, ab.port_description, ab.speed_mbps,
+               ab.port_status, ab.rx_mbps, ab.tx_mbps, ab.utilization_pct, ab.packet_loss_pct,
+               ab.crc_errors, ab.lldp_neighbor, nd.floor, nd.idf_room
+        FROM active_bindings ab
+        JOIN network_devices nd ON nd.switch_id = ab.switch_id
+        WHERE ab.port_status = 'up' AND (ab.port_role IN ('uplink', 'trunk', 'server', 'ap') OR ab.utilization_pct >= ? OR ab.packet_loss_pct >= ?)
+        ORDER BY ab.utilization_pct DESC, ab.packet_loss_pct DESC
+        """,
+        (warn_pct, loss_warn),
+    )
+    items = []
+    for r in rows:
+        it = dict(r)
+        for nk in ("rx_mbps", "tx_mbps", "utilization_pct", "packet_loss_pct"):
+            it[nk] = float(it.get(nk) or 0.0)
+        it["severity"] = (
+            "critical"
+            if it["utilization_pct"] >= 90 or it["packet_loss_pct"] >= 1.0
+            else ("warning" if it["utilization_pct"] >= warn_pct or it["packet_loss_pct"] >= loss_warn else "normal")
+        )
+        items.append(it)
+    return {
+        "thresholds": {"traffic_warn_pct": warn_pct, "packet_loss_warn_pct": loss_warn},
+        "bottleneck_count": sum(1 for x in items if x["severity"] != "normal"),
+        "links": items,
+    }
+
+
+@app.post("/api/integrations/zabbix/sync")
+def sync_zabbix() -> dict[str, Any]:
+    assert discovery_service is not None
+    now = _now_iso()
+    res = discovery_service.zabbix.sync_into_database(db, now)
+    discovery_service.log_audit("nms_sync", "it-admin", "SRV-NMS-01", res["message"], "warning" if res.get("bottleneck_count") else "info")
+    return res
+
+
+@app.post("/api/integrations/graylog/test")
+def test_graylog_gelf() -> dict[str, Any]:
+    res = send_gelf_log(
+        event_type="gelf_test",
+        operator="it-admin",
+        target_ref="SRV-LOG-01",
+        detail="NetSeat Map GELF 1.1 測試事件：驗證資安告警與埠位異動日誌轉發",
+        severity="info",
+        extra={"facility": "netseat-map"},
+    )
+    return res
+
+
+@app.get("/api/settings")
+def get_system_settings() -> dict[str, Any]:
+    return {
+        "auto_block_rogue": db.get_setting("auto_block_rogue", "false").lower() == "true",
+        "quarantine_vlan": int(db.get_setting("quarantine_vlan", "999") or "999"),
+        "traffic_warn_pct": float(db.get_setting("traffic_warn_pct", "75")),
+        "packet_loss_warn_pct": float(db.get_setting("packet_loss_warn_pct", "0.5")),
+        "graylog_enabled": db.get_setting("graylog_enabled", "true").lower() == "true",
+        "zabbix_enabled": db.get_setting("zabbix_enabled", "true").lower() == "true",
+    }
+
+
+@app.patch("/api/settings")
+def update_system_settings(payload: SystemSettingsUpdateRequest) -> dict[str, Any]:
+    now = _now_iso()
+    data = payload.model_dump(exclude_none=True)
+    for k, v in data.items():
+        val_str = "true" if v is True else ("false" if v is False else str(v))
+        db.set_setting(k, val_str, now)
+    assert discovery_service is not None
+    discovery_service.log_audit("settings_update", "it-admin", "SYSTEM", f"更新系統策略設定：{data}", "info")
+    return get_system_settings()
+
+
+@app.get("/api/history")
+def list_device_history(
+    event_type: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[dict[str, Any]]:
+    rows = db.fetch_all("SELECT * FROM device_history ORDER BY history_id DESC LIMIT ?", (limit,))
+    if event_type and event_type != "all":
+        rows = [r for r in rows if r["event_type"] == event_type]
+    if q:
+        needle = q.strip().lower()
+        rows = [
+            r for r in rows
+            if any(needle in str(r.get(k) or "").lower() for k in ("seat_id", "switch_id", "switch_port", "mac_address", "ip_address", "detail"))
+        ]
+    return rows
+
+
 @app.get("/api/audit-logs")
-def list_audit_logs(limit: int = Query(default=30, ge=1, le=200)) -> list[dict[str, Any]]:
-    return db.fetch_all("SELECT * FROM audit_logs ORDER BY log_id DESC LIMIT ?", (limit,))
+def list_audit_logs(limit: int = Query(default=50, ge=1, le=300)) -> list[dict[str, Any]]:
+    rows = db.fetch_all("SELECT * FROM audit_logs ORDER BY log_id DESC LIMIT ?", (limit,))
+    for r in rows:
+        r["graylog_sent"] = bool(r.get("graylog_sent"))
+    return rows
 
 
-@app.get("/api/export/audit-csv")
-def export_audit_csv() -> StreamingResponse:
-    """匯出全樓層「座位—人員—資訊座—Switch Port—IP/MAC」稽核報表 (UTF-8 BOM 支援 Excel 直接開啟)。"""
-    rows = [_normalize_row(r) for r in db.fetch_all(SEAT_TOPOLOGY_SQL + " ORDER BY s.floor, s.seat_id")]
+# =============================================================================
+# 6. CSV 報表匯出與批次匯入 API
+# =============================================================================
+
+def _csv_response(rows: list[dict[str, Any]], headers: list[str], filename: str) -> StreamingResponse:
     buf = io.StringIO()
     buf.write("\ufeff")
-    headers = [
-        "floor", "seat_id", "zone", "emp_id", "emp_name", "dept", "ext_number",
-        "jack_id", "idf_room", "switch_id", "switch_port", "port_status",
-        "vlan", "ip_address", "mac_address", "expected_mac", "lldp_device_type",
-        "poe_status", "anomaly_flag", "anomaly_reason", "last_seen",
-    ]
     writer = csv.DictWriter(buf, fieldnames=headers, extrasaction="ignore")
     writer.writeheader()
     for row in rows:
@@ -398,13 +885,38 @@ def export_audit_csv() -> StreamingResponse:
     return StreamingResponse(
         iter([buf.getvalue()]),
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": "attachment; filename=netseat_topology_audit.csv"},
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
+
+
+@app.get("/api/export/audit-csv")
+def export_audit_csv() -> StreamingResponse:
+    rows = [_normalize_row(r) for r in db.fetch_all(SEAT_TOPOLOGY_SQL + " ORDER BY s.floor, s.seat_id")]
+    headers = [
+        "floor", "seat_id", "zone", "seat_type", "emp_id", "emp_name", "dept", "title", "ext_number", "ad_account",
+        "jack_id", "idf_room", "patch_panel_pos", "switch_id", "switch_port", "admin_status", "port_status",
+        "vlan", "ip_address", "mac_address", "expected_mac", "rx_mbps", "tx_mbps", "utilization_pct",
+        "lldp_device_type", "poe_status", "poe_watts", "quarantined", "anomaly_flag", "anomaly_reason", "last_seen",
+    ]
+    return _csv_response(rows, headers, "netseat_topology_audit.csv")
+
+
+@app.get("/api/export/history-csv")
+def export_history_csv() -> StreamingResponse:
+    rows = db.fetch_all("SELECT * FROM device_history ORDER BY history_id DESC LIMIT 1000")
+    headers = ["history_id", "created_at", "event_type", "seat_id", "switch_id", "switch_port", "mac_address", "ip_address", "old_value", "new_value", "detail"]
+    return _csv_response(rows, headers, "netseat_device_history.csv")
+
+
+@app.get("/api/export/logs-csv")
+def export_logs_csv() -> StreamingResponse:
+    rows = db.fetch_all("SELECT * FROM audit_logs ORDER BY log_id DESC LIMIT 1000")
+    headers = ["log_id", "created_at", "event_type", "severity", "operator", "target_ref", "graylog_sent", "detail"]
+    return _csv_response(rows, headers, "netseat_audit_logs.csv")
 
 
 @app.post("/api/import/csv")
 async def import_csv_inventory(file: UploadFile = File(...)) -> dict[str, Any]:
-    """從 Excel 另存的 CSV 批次匯入「座位—人員—資訊座—Switch Port」基礎對應表。"""
     content = (await file.read()).decode("utf-8-sig")
     reader = csv.DictReader(io.StringIO(content))
     imported = 0
@@ -413,26 +925,36 @@ async def import_csv_inventory(file: UploadFile = File(...)) -> dict[str, Any]:
         seat_id = (row.get("seat_id") or "").strip()
         if not seat_id:
             continue
-        floor = (row.get("floor") or "5F").strip()
+        floor = (row.get("floor") or "Area-A").strip()
+        b_floor = floor.split("-")[0] if "-" in floor else floor
+        u_code = f"-{floor.split('-')[1]}" if "-" in floor else "-1"
         db.execute(
-            "INSERT INTO floorplans (floor, display_name, updated_at) VALUES (?, ?, ?) ON CONFLICT (floor) DO NOTHING",
-            (floor, f"{floor} 辦公區", now),
+            "INSERT INTO floorplans (floor, building_floor, unit_code, display_name, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT (floor) DO NOTHING",
+            (floor, b_floor, u_code, f"{floor} 辦公區", now),
         )
         jack_id = (row.get("jack_id") or "").strip() or None
         switch_id = (row.get("switch_id") or "").strip()
         switch_port = (row.get("switch_port") or "").strip()
         if jack_id and switch_id and switch_port:
             db.execute(
-                """INSERT INTO network_devices (switch_id, hostname, mgmt_ip, vendor, model)
-                   VALUES (?, ?, '10.10.254.99', 'Unknown', 'Imported')
+                """INSERT INTO network_devices (switch_id, hostname, mgmt_ip, vendor, model, floor)
+                   VALUES (?, ?, '10.0.254.99', 'Managed Switch', 'Access Switch', ?)
                    ON CONFLICT (switch_id) DO NOTHING""",
-                (switch_id, f"{switch_id.lower()}.corp.local"),
+                (switch_id, f"{switch_id.lower()}.example.local", floor),
             )
             db.execute(
-                """INSERT INTO patch_panels (jack_id, idf_room, switch_id, switch_port)
-                   VALUES (?, ?, ?, ?) ON CONFLICT (jack_id) DO UPDATE SET
-                   idf_room = EXCLUDED.idf_room, switch_id = EXCLUDED.switch_id, switch_port = EXCLUDED.switch_port""",
-                (jack_id, (row.get("idf_room") or f"{floor}-IDF").strip(), switch_id, switch_port),
+                """INSERT INTO patch_panels (jack_id, idf_room, patch_panel_pos, switch_id, switch_port)
+                   VALUES (?, ?, ?, ?, ?) ON CONFLICT (jack_id) DO UPDATE SET
+                   idf_room = EXCLUDED.idf_room, patch_panel_pos = EXCLUDED.patch_panel_pos,
+                   switch_id = EXCLUDED.switch_id, switch_port = EXCLUDED.switch_port""",
+                (
+                    jack_id,
+                    (row.get("idf_room") or f"{floor}-IDF").strip(),
+                    (row.get("patch_panel_pos") or "").strip() or None,
+                    switch_id,
+                    switch_port,
+                ),
             )
         db.execute(
             """INSERT INTO seats (seat_id, floor, zone, pos_x, pos_y, jack_id, expected_mac, updated_at)
@@ -471,10 +993,8 @@ async def import_csv_inventory(file: UploadFile = File(...)) -> dict[str, Any]:
             )
         imported += 1
 
-    db.execute(
-        "INSERT INTO audit_logs (event_type, operator, target_ref, detail, severity, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        ("csv_import", "it-admin", file.filename or "upload.csv", f"批次匯入 {imported} 筆座位/人員對應紀錄", "info", now),
-    )
+    assert discovery_service is not None
+    discovery_service.log_audit("csv_import", "it-admin", file.filename or "upload.csv", f"批次匯入 {imported} 筆座位/人員對應紀錄", "info")
     return {"status": "ok", "imported_rows": imported}
 
 

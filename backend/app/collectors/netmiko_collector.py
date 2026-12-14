@@ -1,6 +1,7 @@
-"""正式環境 SSH 採集器範本（基於 Netmiko，支援 Aruba CX / Cisco IOS-XE / D-Link）。
+"""正式環境 SSH 採集器（基於 Netmiko，支援 AOS-CX 與 Cisco IOS-XE 等網管型交換器）。
 
 待部署至正式內網並於 .env 設定 DISCOVERY_MODE=production 後啟用。
+支援：介面狀態 / MAC Table (FDB) / LLDP / PoE 擷取，以及遠端 Port Enable/Disable、PoE 重啟與 VLAN 切換。
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ def normalize_mac(raw: str) -> str:
 
 
 class NetmikoSwitchCollector(SwitchCollector):
-    """透過 SSH 連線實體交換器擷取 MAC Table、LLDP 鄰居與介面狀態，並執行 PoE/VLAN 變更。"""
+    """透過 SSH 連線實體交換器擷取 MAC Table、LLDP 鄰居與介面狀態，並執行 Port / PoE / VLAN 控制。"""
 
     def __init__(self, inventory: dict[str, dict[str, Any]]) -> None:
         self.inventory = inventory
@@ -33,7 +34,7 @@ class NetmikoSwitchCollector(SwitchCollector):
 
         dev = self.inventory[switch_id]
         return ConnectHandler(
-            device_type=dev["vendor"],  # aruba_aoscx / cisco_ios / dlink_ds
+            device_type=dev["vendor"],  # aruba_aoscx / cisco_ios
             host=dev["mgmt_ip"],
             port=int(dev.get("ssh_port", 22)),
             username=settings.switch_ssh_username,
@@ -50,10 +51,9 @@ class NetmikoSwitchCollector(SwitchCollector):
                 intf_out = conn.send_command("show interface brief")
                 mac_out = conn.send_command("show mac-address")
                 lldp_out = conn.send_command("show lldp neighbor-info")
-                poe_out = conn.send_command("show power-over-ethernet brief")
+                poe_out = conn.send_command("show power-over-ethernet brief") if dev.get("poe_capable", True) else ""
                 return self._parse_aruba_cx(switch_id, intf_out, mac_out, lldp_out, poe_out)
 
-            # 預設 Cisco IOS / IOS-XE 解析範本
             intf_out = conn.send_command("show interfaces status")
             mac_out = conn.send_command("show mac address-table dynamic")
             lldp_out = conn.send_command("show lldp neighbors")
@@ -63,7 +63,6 @@ class NetmikoSwitchCollector(SwitchCollector):
     def _parse_aruba_cx(
         self, switch_id: str, intf_out: str, mac_out: str, lldp_out: str, poe_out: str
     ) -> list[PortTelemetry]:
-        """解析 Aruba AOS-CX 輸出（正式環境可依韌體版本搭配 TextFSM/NTC-Templates 微調）。"""
         mac_by_port: dict[str, tuple[str, int | None]] = {}
         for line in mac_out.splitlines():
             m = MAC_RE.search(line)
@@ -100,7 +99,9 @@ class NetmikoSwitchCollector(SwitchCollector):
             if len(parts) < 5 or "/" not in parts[0]:
                 continue
             port = parts[0]
-            status = "up" if "up" in line.lower().split() else "down"
+            low_line = line.lower()
+            is_admin_down = "admin" in low_line and "down" in low_line
+            status = "admin-down" if is_admin_down else ("up" if "up" in low_line.split() else "down")
             mac_addr, vlan = mac_by_port.get(port, (None, None))
             neighbor = lldp_by_port.get(port)
             poe_status, poe_watts = poe_by_port.get(port, ("off", 0.0))
@@ -110,6 +111,7 @@ class NetmikoSwitchCollector(SwitchCollector):
                     switch_id=switch_id,
                     switch_port=port,
                     port_status=status,
+                    admin_status="down" if is_admin_down else "up",
                     vlan=vlan,
                     speed_mbps="1000M" if status == "up" else "auto",
                     mac_address=mac_addr,
@@ -124,7 +126,6 @@ class NetmikoSwitchCollector(SwitchCollector):
     def _parse_cisco_ios(
         self, switch_id: str, intf_out: str, mac_out: str, lldp_out: str, poe_out: str
     ) -> list[PortTelemetry]:
-        """解析 Cisco Catalyst IOS / IOS-XE 輸出。"""
         mac_by_port: dict[str, tuple[str, int | None]] = {}
         for line in mac_out.splitlines():
             m = MAC_RE.search(line)
@@ -147,7 +148,7 @@ class NetmikoSwitchCollector(SwitchCollector):
             if len(parts) < 6 or not re.match(r"^(Gi|Fa|Te|Tw)\d+", parts[0]):
                 continue
             port = parts[0]
-            status = "up" if "connected" in parts else "down"
+            status = "up" if "connected" in parts else ("admin-down" if "disabled" in parts else "down")
             mac_addr, vlan = mac_by_port.get(port, (None, None))
             neighbor = lldp_by_port.get(port)
             poe_status = "delivering" if port in poe_out and "on" in poe_out.lower() else "off"
@@ -156,6 +157,7 @@ class NetmikoSwitchCollector(SwitchCollector):
                     switch_id=switch_id,
                     switch_port=port,
                     port_status=status,
+                    admin_status="down" if status == "admin-down" else "up",
                     vlan=vlan,
                     speed_mbps="1000M" if status == "up" else "auto",
                     mac_address=mac_addr,
@@ -172,10 +174,10 @@ class NetmikoSwitchCollector(SwitchCollector):
         if not neighbor:
             return "IP Phone" if poe_status == "delivering" else None
         low = neighbor.lower()
+        if any(k in low for k in ("ap-", "aruba-ap", "c91", "uap")):
+            return "Wireless AP"
         if any(k in low for k in ("yealink", "polycom", "cisco-cp", "sep", "avaya", "phone")):
             return "IP Phone + PC"
-        if any(k in low for k in ("ap-", "aruba-ap", "c91")):
-            return "AP"
         if any(k in low for k in ("ricoh", "hp-laser", "canon", "printer")):
             return "Printer"
         return "PC"
@@ -217,4 +219,18 @@ class NetmikoSwitchCollector(SwitchCollector):
             "vlan": vlan,
             "status": "success",
             "message": f"已將 {switch_id} Port {switch_port} 實體切換至 VLAN {vlan} 並存檔",
+        }
+
+    def set_port_admin_state(self, switch_id: str, switch_port: str, enabled: bool) -> dict[str, Any]:
+        cmd = "no shutdown" if enabled else "shutdown"
+        with self._connect(switch_id) as conn:
+            conn.send_config_set([f"interface {switch_port}", cmd])
+            conn.save_config()
+        return {
+            "mode": "production",
+            "switch_id": switch_id,
+            "switch_port": switch_port,
+            "admin_status": "up" if enabled else "down",
+            "status": "success",
+            "message": f"已對實體交換器 {switch_id} Port {switch_port} 執行 {cmd} 並存檔",
         }

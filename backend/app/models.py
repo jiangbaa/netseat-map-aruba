@@ -10,7 +10,11 @@ class SeatUpdateRequest(BaseModel):
     pos_x: Optional[float] = Field(None, ge=0, le=100, description="平面圖相對 X% 座標")
     pos_y: Optional[float] = Field(None, ge=0, le=100, description="平面圖相對 Y% 座標")
     zone: Optional[str] = None
+    seat_type: Optional[str] = None
     jack_id: Optional[str] = None
+    patch_panel_pos: Optional[str] = None
+    switch_id: Optional[str] = None
+    switch_port: Optional[str] = None
     expected_mac: Optional[str] = None
     emp_id: Optional[str] = None
     emp_name: Optional[str] = None
@@ -23,9 +27,13 @@ class SeatCreateRequest(BaseModel):
     seat_id: str = Field(..., min_length=2, max_length=32)
     floor: str = Field(..., min_length=1, max_length=16)
     zone: str = "新增區域"
+    seat_type: str = "workstation"
     pos_x: float = Field(..., ge=0, le=100)
     pos_y: float = Field(..., ge=0, le=100)
     jack_id: Optional[str] = None
+    switch_id: Optional[str] = None
+    switch_port: Optional[str] = None
+    patch_panel_pos: Optional[str] = None
     expected_mac: Optional[str] = None
 
 
@@ -37,12 +45,39 @@ class VlanChangeRequest(BaseModel):
 
 class PoeBounceRequest(BaseModel):
     operator: str = Field(default="it-admin", description="執行人員帳號")
-    reason: Optional[str] = Field(default="重啟 IP Phone 話機 PoE 供電")
+    reason: Optional[str] = Field(default="重啟 IP Phone / 無線 AP PoE 供電")
+
+
+class PortAdminStateRequest(BaseModel):
+    enabled: bool = Field(..., description="true=啟用(no shutdown), false=停用(shutdown)")
+    operator: str = Field(default="it-admin")
+    reason: Optional[str] = Field(default=None)
+
+
+class PortQuarantineRequest(BaseModel):
+    quarantine: bool = Field(..., description="true=阻斷/隔離至 Quarantine VLAN, false=解除隔離")
+    mode: str = Field(default="shutdown", description="shutdown | quarantine_vlan")
+    operator: str = Field(default="it-admin")
+    reason: Optional[str] = Field(default="非法設備自動阻斷/資安隔離")
+
+
+class DeviceStatusSimRequest(BaseModel):
+    status: str = Field(..., description="up | down | degraded")
+    operator: str = Field(default="it-admin")
 
 
 class TriggerScanRequest(BaseModel):
     simulate_event: bool = Field(
         default=True,
-        description="在 Mock 模式下，是否隨機模擬一個網路狀態微調事件以利測試介面反應",
+        description="在 Mock 模式下，是否模擬網路狀態異動事件以驗證動態拓撲與歷史軌跡",
     )
     operator: str = Field(default="it-admin")
+
+
+class SystemSettingsUpdateRequest(BaseModel):
+    auto_block_rogue: Optional[bool] = None
+    quarantine_vlan: Optional[int] = Field(None, ge=1, le=4094)
+    traffic_warn_pct: Optional[float] = Field(None, ge=10, le=100)
+    packet_loss_warn_pct: Optional[float] = Field(None, ge=0.0, le=50.0)
+    graylog_enabled: Optional[bool] = None
+    zabbix_enabled: Optional[bool] = None

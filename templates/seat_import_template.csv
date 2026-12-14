@@ -1,7 +1,4 @@
-seat_id,floor,zone,pos_x,pos_y,jack_id,idf_room,switch_id,switch_port,emp_id,name,dept,title,ext_number,expected_mac
-5F-S01,5F,研發 A 區,14.0,22.0,5F-A01,5F-IDF-North,SW-5F-6100-01,1/1/1,E1001,林志明,研發一部,資深後端工程師,5101,00:1b:44:11:3a:b1
-5F-S02,5F,研發 A 區,24.5,22.0,5F-A02,5F-IDF-North,SW-5F-6100-01,1/1/2,E1002,陳怡君,研發一部,前端架構師,5102,00:1b:44:11:3a:b2
-5F-S03,5F,研發 A 區,35.0,22.0,5F-A03,5F-IDF-North,SW-5F-6100-01,1/1/3,E1003,王柏翰,研發一部,全端工程師,5103,00:1b:44:11:3a:b3
-5F-S04,5F,研發 A 區,45.5,22.0,5F-A04,5F-IDF-North,SW-5F-6100-01,1/1/4,E1004,張雅婷,研發一部,QA 測試組長,5104,00:1b:44:11:3a:b4
-5F-S09,5F,系統維運 B 區,14.0,68.0,5F-B01,5F-IDF-North,SW-5F-6100-01,1/1/25,E2001,蔡明達,資訊維運部,IT 維運經理,5201,00:1b:44:22:4c:01
-6F-S01,6F,業務拓展區,16.0,26.0,6F-A01,6F-IDF-East,SW-6F-6100-01,1/1/1,E3001,楊淑芬,企業業務部,業務協理,6101,00:1b:44:66:1a:01
+seat_id,floor,zone,pos_x,pos_y,jack_id,idf_room,patch_panel_pos,switch_id,switch_port,emp_id,name,dept,title,ext_number,expected_mac
+A-S01,Area-A,工作區 A1,10.0,24.0,A-J01,MDF-Room-A,PP1-P01,SW-ACC-A1,1/1/1,DEMO101,範例同仁 A01,範例部門 A,工程師,1001,02:00:5e:01:01:a1
+A-S02,Area-A,工作區 A1,20.0,24.0,A-J02,MDF-Room-A,PP1-P02,SW-ACC-A1,1/1/2,DEMO102,範例同仁 A02,範例部門 A,分析師,1002,02:00:5e:01:02:a1
+B-S01,Area-B,工作區 B1,10.0,24.0,B-J01,IDF-Room-B,PP1-P01,SW-ACC-B1,1/1/1,DEMO111,範例同仁 B01,範例部門 C,專員,2001,02:00:5e:02:01:a1

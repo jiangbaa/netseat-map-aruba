@@ -7,3 +7,4 @@ __pycache__/
 venv/
 .DS_Store
 devices_inventory.yaml
+backend/static/uploads/
