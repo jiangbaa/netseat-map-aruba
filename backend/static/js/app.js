@@ -64,17 +64,34 @@ function showToast(msg) {
   showToast._t = setTimeout(() => el.classList.remove('show'), 3600);
 }
 
+let useStaticMock = Boolean(window.NetSeatStaticMock && window.NetSeatStaticMock.isStaticHost());
+
 async function api(path, opts = {}) {
+  if (useStaticMock && window.NetSeatStaticMock) {
+    return window.NetSeatStaticMock.handle(path, opts);
+  }
   const isForm = opts.body instanceof FormData;
   const hasJsonBody = opts.body !== undefined && !isForm;
   const headers = hasJsonBody ? { 'Content-Type': 'application/json', ...(opts.headers || {}) } : { ...(opts.headers || {}) };
-  const res = await fetch(path, { ...opts, headers });
-  if (!res.ok) {
-    let detail = `HTTP ${res.status}`;
-    try { const j = await res.json(); detail = j.detail || detail; } catch {}
-    throw new Error(detail);
+  try {
+    const res = await fetch(path, { ...opts, headers });
+    if (!res.ok) {
+      if (res.status === 404 && path === '/api/health' && window.NetSeatStaticMock) {
+        useStaticMock = true;
+        return window.NetSeatStaticMock.handle(path, opts);
+      }
+      let detail = `HTTP ${res.status}`;
+      try { const j = await res.json(); detail = j.detail || detail; } catch {}
+      throw new Error(detail);
+    }
+    return res.json();
+  } catch (err) {
+    if (path === '/api/health' && window.NetSeatStaticMock) {
+      useStaticMock = true;
+      return window.NetSeatStaticMock.handle(path, opts);
+    }
+    throw err;
   }
-  return res.json();
 }
 
 async function loadSwitchPorts(switchId) {
@@ -90,8 +107,8 @@ async function loadSwitchPorts(switchId) {
 }
 
 async function loadAllData() {
-  const [health, floors, seats, devices, topology, racks, rogues, traffic, history, logs, sysSettings, allPorts] = await Promise.all([
-    api('/api/health'),
+  const health = await api('/api/health');
+  const [floors, seats, devices, topology, racks, rogues, traffic, history, logs, sysSettings, allPorts] = await Promise.all([
     api('/api/floors'),
     api('/api/seats'),
     api('/api/devices'),
@@ -1553,9 +1570,18 @@ function initEvents() {
     } catch (err) { showToast(`CSV 匯入失敗：${err.message}`); }
     e.target.value = '';
   };
-  document.getElementById('btnExportCsv').onclick = () => { window.location.href = '/api/export/audit-csv'; };
-  document.getElementById('btnExportHistory').onclick = () => { window.location.href = '/api/export/history-csv'; };
-  document.getElementById('btnExportLogs').onclick = () => { window.location.href = '/api/export/logs-csv'; };
+  document.getElementById('btnExportCsv').onclick = () => {
+    if (useStaticMock && window.NetSeatStaticMock) window.NetSeatStaticMock.exportCsv('audit');
+    else window.location.href = '/api/export/audit-csv';
+  };
+  document.getElementById('btnExportHistory').onclick = () => {
+    if (useStaticMock && window.NetSeatStaticMock) window.NetSeatStaticMock.exportCsv('history');
+    else window.location.href = '/api/export/history-csv';
+  };
+  document.getElementById('btnExportLogs').onclick = () => {
+    if (useStaticMock && window.NetSeatStaticMock) window.NetSeatStaticMock.exportCsv('logs');
+    else window.location.href = '/api/export/logs-csv';
+  };
 
   document.getElementById('btnRefreshTopo').onclick = async () => { await loadAllData(); showToast('已更新 L2/L3 拓撲即時狀態'); };
 
