@@ -37,10 +37,19 @@ services:
       SWITCH_SSH_PASSWORD: ${SWITCH_SSH_PASSWORD:-}
       PALO_ALTO_HOST: ${PALO_ALTO_HOST:-}
       PALO_ALTO_API_KEY: ${PALO_ALTO_API_KEY:-}
+      WIN_AD_HOST: ${WIN_AD_HOST:-}
+      WIN_DHCP_HOST: ${WIN_DHCP_HOST:-}
+      WIN_DHCP_USER: ${WIN_DHCP_USER:-}
+      WIN_DHCP_PASS: ${WIN_DHCP_PASS:-}
+      ZABBIX_URL: ${ZABBIX_URL:-}
+      ZABBIX_API_TOKEN: ${ZABBIX_API_TOKEN:-}
+      GRAYLOG_GELF_URL: ${GRAYLOG_GELF_URL:-}
     ports:
       - "${APP_PORT:-8006}:8000"
     volumes:
       - ./templates/devices_inventory.example.yaml:/app/devices_inventory.yaml:ro
+      - floorplan_uploads:/app/static/uploads
 
 volumes:
   pgdata:
+  floorplan_uploads:

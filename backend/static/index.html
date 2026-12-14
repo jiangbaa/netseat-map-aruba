@@ -3,933 +3,282 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NetSeat Map — Aruba 6100 (48P) &amp; 8100 (24P 10G) 座位與網路拓撲系統</title>
-  <meta name="description" content="整合 Aruba CX 8100 (24P 10G) 與 Aruba CX 6100 (48P PoE+) 的互動式座位圖與實體網路拓撲維運系統。" />
-  <style>
-    :root {
-      --bg: #f4f6f9;
-      --surface: #ffffff;
-      --surface-alt: #f8fafc;
-      --border: #dde3ec;
-      --border-strong: #c5cedb;
-      --text: #142033;
-      --text-muted: #5a677d;
-      --primary: #1d4ed8;
-      --primary-hover: #1e40af;
-      --primary-soft: #eff6ff;
-      --ok: #15803d;
-      --ok-bg: #dcfce7;
-      --warn: #b45309;
-      --warn-bg: #fef3c7;
-      --err: #b91c1c;
-      --err-bg: #fee2e2;
-      --uplink: #0369a1;
-      --uplink-bg: #e0f2fe;
-      --vacant: #64748b;
-      --vacant-bg: #f1f5f9;
-      --radius: 10px;
-      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 4px 12px rgba(15, 23, 42, 0.04);
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
-    }
-
-    * { box-sizing: border-box; }
-    body { margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; }
-
-    .topbar {
-      background: var(--surface); border-bottom: 1px solid var(--border); padding: 12px 20px;
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
-      position: sticky; top: 0; z-index: 30;
-    }
-    .brand { display: flex; align-items: center; gap: 10px; }
-    .brand-icon {
-      width: 34px; height: 34px; border-radius: 8px; background: var(--primary); color: #fff;
-      display: grid; place-items: center; font-weight: 700; font-size: 14px;
-    }
-    .brand h1 { margin: 0; font-size: 16px; font-weight: 700; }
-    .brand-sub { font-size: 12px; color: var(--text-muted); }
-    .mode-badge {
-      font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
-      background: var(--warn-bg); color: var(--warn); border: 1px solid #f59e0b55;
-    }
-
-    .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1; justify-content: flex-end; }
-    .search-box { position: relative; min-width: 240px; max-width: 360px; flex: 1; }
-    .search-box input {
-      width: 100%; padding: 8px 34px 8px 12px; border: 1px solid var(--border-strong); border-radius: 8px;
-      font-size: 13px; background: var(--surface-alt); color: var(--text); outline: none;
-    }
-    .search-box input:focus { border-color: var(--primary); background: #fff; }
-    .search-clear {
-      position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: none;
-      color: var(--text-muted); cursor: pointer; font-size: 14px; display: none;
-    }
-
-    .btn {
-      padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--surface);
-      color: var(--text); font-size: 13px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
-    }
-    .btn:hover { background: var(--surface-alt); border-color: #94a3b8; }
-    .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
-    .btn-primary:hover { background: var(--primary-hover); }
-    .btn-active { background: var(--primary-soft); color: var(--primary); border-color: var(--primary); }
-    .btn-warn { background: var(--warn-bg); color: var(--warn); border-color: #f59e0b80; }
-    .btn-sm { padding: 5px 10px; font-size: 12px; }
-
-    .subbar {
-      padding: 10px 20px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
-      background: var(--surface); border-bottom: 1px solid var(--border);
-    }
-    .floor-tabs, .status-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-    .tab-btn {
-      padding: 6px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-alt);
-      color: var(--text-muted); font-weight: 600; font-size: 13px; cursor: pointer;
-    }
-    .tab-btn.active { background: var(--primary); color: #fff; border-color: var(--primary); }
-    .pill {
-      padding: 5px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface);
-      font-size: 12px; font-weight: 600; color: var(--text-muted); cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
-    }
-    .pill.active { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
-    .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-    .dot-ok { background: var(--ok); }
-    .dot-warn { background: #d97706; }
-    .dot-err { background: var(--err); }
-    .dot-vacant { background: #94a3b8; }
-
-    .workspace {
-      display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 16px;
-      padding: 16px 20px; max-width: 1680px; margin: 0 auto;
-    }
-    @media (max-width: 1120px) { .workspace { grid-template-columns: 1fr; } }
-
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
-    .card-header {
-      padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between;
-      gap: 8px; background: var(--surface-alt);
-    }
-    .card-title { font-size: 14px; font-weight: 700; margin: 0; }
-
-    .map-stage-wrap {
-      position: relative; width: 100%; aspect-ratio: 16 / 9.6; min-height: 420px; background: #f8fafc; overflow: hidden; user-select: none;
-    }
-    .map-bg-svg, .map-bg-img, .map-overlay-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-    .map-bg-img { object-fit: contain; pointer-events: none; }
-    .map-overlay-svg { pointer-events: none; z-index: 5; }
-    .seat-layer { position: absolute; inset: 0; z-index: 10; }
-
-    .seat-node {
-      position: absolute; transform: translate(-50%, -50%); min-width: 82px; padding: 5px 8px; border-radius: 8px;
-      background: #fff; border: 1.5px solid var(--border-strong); box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
-      cursor: pointer; transition: box-shadow .15s, border-color .15s, transform .15s, opacity .15s; text-align: left;
-    }
-    .seat-node:hover { z-index: 20; transform: translate(-50%, -50%) scale(1.04); }
-    .seat-node.selected { z-index: 25; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.22); }
-    .seat-node.dimmed { opacity: 0.24; }
-    .seat-node.match-highlight { border-color: var(--primary); box-shadow: 0 0 0 4px rgba(29, 78, 216, 0.28); z-index: 24; }
-    .seat-node.status-normal { border-left: 4px solid var(--ok); }
-    .seat-node.status-anomaly { border-left: 4px solid #d97706; background: #fffbeb; }
-    .seat-node.status-down { border-left: 4px solid var(--err); background: #fef2f2; }
-    .seat-node.status-vacant { border-left: 4px solid #94a3b8; background: #f8fafc; }
-    .seat-node.dragging { cursor: grabbing; opacity: 0.85; z-index: 30; }
-    .seat-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: 11px; font-family: var(--mono); color: var(--text-muted); }
-    .seat-name { font-size: 12px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 78px; }
-    .seat-sub { font-size: 11px; color: var(--text-muted); font-family: var(--mono); }
-
-    .edit-banner {
-      display: none; padding: 8px 16px; background: var(--primary-soft); color: var(--primary);
-      font-size: 12px; font-weight: 600; border-bottom: 1px solid #bfdbfe; justify-content: space-between; align-items: center;
-    }
-    .edit-banner.show { display: flex; }
-
-    .inspector-body { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
-    .empty-state { padding: 40px 20px; text-align: center; color: var(--text-muted); }
-    .status-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
-    .chip-normal { background: var(--ok-bg); color: var(--ok); }
-    .chip-anomaly { background: var(--warn-bg); color: var(--warn); }
-    .chip-down { background: var(--err-bg); color: var(--err); }
-    .chip-vacant { background: var(--vacant-bg); color: var(--vacant); }
-    .chip-uplink { background: var(--uplink-bg); color: var(--uplink); }
-
-    .alert-box { padding: 10px 12px; border-radius: 8px; background: var(--warn-bg); border: 1px solid #f59e0b80; color: #92400e; font-size: 12px; }
-    .section-block { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--surface-alt); }
-    .section-label { font-size: 12px; font-weight: 700; color: var(--text-muted); margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
-    .kv-grid { display: grid; grid-template-columns: 96px 1fr; gap: 6px 8px; font-size: 13px; }
-    .kv-k { color: var(--text-muted); font-size: 12px; }
-    .kv-v { font-weight: 600; word-break: break-all; }
-    .mono { font-family: var(--mono); font-size: 12px; }
-
-    .ops-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-    .ops-row select, .ops-row input { padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: 6px; font-size: 12px; background: #fff; color: var(--text); }
-    .cli-preview { margin-top: 8px; padding: 8px 10px; background: #0f172a; color: #e2e8f0; border-radius: 6px; font-family: var(--mono); font-size: 11px; white-space: pre-wrap; display: none; }
-    .cli-preview.show { display: block; }
-
-    /* Switch Chassis Front Panel Styles */
-    .bottom-wrap { max-width: 1680px; margin: 0 auto 24px; padding: 0 20px; }
-    .data-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 16px 0; border-bottom: 1px solid var(--border); background: var(--surface-alt); }
-    .data-tab { padding: 8px 14px; border: none; background: none; font-size: 13px; font-weight: 600; color: var(--text-muted); border-bottom: 2px solid transparent; cursor: pointer; }
-    .data-tab.active { color: var(--primary); border-bottom-color: var(--primary); }
-
-    .chassis-wrap { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
-    .switch-selector { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
-    .chassis-box {
-      background: #1e293b; color: #f8fafc; border-radius: 10px; padding: 14px 16px; overflow-x: auto;
-      border: 2px solid #334155;
-    }
-    .chassis-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 12px; }
-    .chassis-grid { display: flex; gap: 14px; align-items: stretch; min-width: 920px; }
-    .port-group { display: grid; grid-template-rows: repeat(2, 1fr); grid-auto-flow: column; gap: 4px; background: #0f172a; padding: 8px; border-radius: 6px; border: 1px solid #334155; }
-    .port-cell {
-      width: 30px; height: 34px; border-radius: 4px; border: 1px solid #475569; background: #1e293b; color: #cbd5e1;
-      display: flex; flex-direction: column; align-items: center; justify-content: center; cursor: pointer;
-      font-family: var(--mono); font-size: 10px; position: relative; transition: transform .1s, border-color .1s;
-    }
-    .port-cell:hover { transform: scale(1.08); border-color: #38bdf8; z-index: 5; }
-    .port-cell.active-port { border: 2px solid #fff; box-shadow: 0 0 0 2px #38bdf8; }
-    .port-cell.p-up { background: #14532d; border-color: #22c55e; color: #dcfce7; }
-    .port-cell.p-uplink-up { background: #0c4a6e; border-color: #38bdf8; color: #e0f2fe; }
-    .port-cell.p-anomaly { background: #78350f; border-color: #f59e0b; color: #fef3c7; }
-    .port-cell.p-down-patched { background: #7f1d1d; border-color: #ef4444; color: #fee2e2; }
-    .port-led { width: 6px; height: 6px; border-radius: 50%; margin-bottom: 2px; background: #475569; }
-    .p-up .port-led { background: #4ade80; }
-    .p-uplink-up .port-led { background: #38bdf8; }
-    .p-anomaly .port-led { background: #fbbf24; }
-    .p-down-patched .port-led { background: #f87171; }
-    .port-detail-bar {
-      padding: 12px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-alt);
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px;
-    }
-
-    .table-scroll { overflow-x: auto; max-height: 320px; }
-    table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    th, td { padding: 8px 12px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
-    th { background: var(--surface-alt); color: var(--text-muted); font-weight: 700; position: sticky; top: 0; }
-    tr:hover td { background: #f8fafc; }
-    tr.clickable { cursor: pointer; }
-
-    .toast {
-      position: fixed; bottom: 20px; right: 20px; background: #142033; color: #fff; padding: 10px 16px; border-radius: 8px;
-      font-size: 13px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2); z-index: 90; opacity: 0; transform: translateY(10px);
-      transition: all .2s; pointer-events: none; max-width: 440px;
-    }
-    .toast.show { opacity: 1; transform: translateY(0); }
-    .search-jump { padding: 8px 16px; background: #eff6ff; border-bottom: 1px solid #bfdbfe; font-size: 12px; display: none; align-items: center; justify-content: space-between; gap: 8px; }
-    .search-jump.show { display: flex; }
-  </style>
+  <title>NetSeat Map — 企業網路座位與 L2/L3 實體拓撲系統</title>
+  <meta name="description" content="將實體座位空間平面圖與底層 L2/L3 網路拓撲雙向綁定的互動式網管維運系統。" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='8' fill='%232563eb'/%3E%3Ctext x='18' y='24' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='800' font-size='16'%3ENS%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/css/app.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <div class="brand-icon">CX</div>
+      <div class="brand-mark">NS</div>
       <div>
-        <h1>NetSeat Map — Aruba 6100 (48P) &amp; 8100 (24P 10G) 拓撲系統</h1>
-        <div class="brand-sub">人員分機 ↔ 資訊座 ↔ Aruba 6100 48P ↔ Aruba 8100 24P 10G Core</div>
+        <h1>NetSeat Map — 網路座位與 L2/L3 實體拓撲系統</h1>
+        <div class="brand-sub">空間座位平面圖 ↔ 資訊插座 ↔ 交換器實體埠 ↔ L2/L3 拓撲雙向綁定管理</div>
       </div>
-      <span id="modeBadge" class="mode-badge">範例模擬模式 (Mock)</span>
+      <span id="modeBadge" class="env-badge">載入中...</span>
     </div>
 
     <div class="toolbar">
       <div class="search-box">
-        <input id="searchInput" type="text" placeholder="即時反查：姓名 / 分機 / 座位 / 資訊座 / IP / MAC / Port..." />
+        <input id="searchInput" type="text" autocomplete="off" placeholder="雙向快搜：姓名 / 分機 / 座位 / 資訊座 / IP / MAC / Switch Port / AP..." />
         <button id="searchClear" class="search-clear" title="清除搜尋">✕</button>
+        <div id="searchDropdown" class="search-dropdown"></div>
       </div>
-      <button id="btnScan" class="btn btn-primary">⟳ 執行模擬掃描</button>
-      <button id="btnEditMode" class="btn">✥ 拖拉編輯</button>
-      <label class="btn" title="上傳自訂樓層平面圖 PNG/SVG 預覽">
-        ⬆ 上傳底圖
-        <input id="bgUpload" type="file" accept="image/png,image/svg+xml,image/jpeg" style="display:none" />
+      <button id="btnScan" class="btn btn-primary">⟳ 全網探索掃描</button>
+      <label class="btn btn-dark" title="匯入 Excel 另存之 CSV 盤點清冊">
+        ⬆ 匯入 CSV
+        <input id="csvImportInput" type="file" accept=".csv" style="display:none" />
       </label>
-      <button id="btnExportCsv" class="btn">⬇ 匯出 CSV</button>
+      <button id="btnExportCsv" class="btn btn-dark">⬇ 匯出總表 CSV</button>
     </div>
   </header>
 
-  <section class="subbar">
-    <div id="floorTabs" class="floor-tabs"></div>
-    <div id="statusPills" class="status-pills"></div>
-  </section>
-
-  <main class="workspace">
-    <div class="card">
-      <div class="card-header">
-        <h2 id="mapTitle" class="card-title">5F 研發與系統維運區 (Aruba 6100-48P)</h2>
-        <div style="font-size:12px;color:var(--text-muted);" id="scanMeta">Aruba AOS-CX 拓撲已就緒</div>
-      </div>
-      <div id="editBanner" class="edit-banner">
-        <span>編輯模式已開啟：拖拉座位節點可即時更新 (X%, Y%) 座標並儲存至資料庫。</span>
-        <button id="btnAddSeat" class="btn btn-sm btn-primary">+ 在本樓層新增座位</button>
-      </div>
-      <div id="searchJump" class="search-jump"></div>
-      <div id="mapStage" class="map-stage-wrap">
-        <svg id="floorSvg" class="map-bg-svg" viewBox="0 0 1200 720" preserveAspectRatio="none"></svg>
-        <img id="customBgImg" class="map-bg-img" alt="自訂樓層平面圖" style="display:none" />
-        <svg id="linkOverlay" class="map-overlay-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
-        <div id="seatLayer" class="seat-layer"></div>
-      </div>
+  <nav class="module-nav">
+    <div class="module-tabs" id="moduleTabs">
+      <button class="mod-tab active" data-view="floorplan">1. 空間與座位圖 <span class="badge-count" id="navSeatCount">—</span></button>
+      <button class="mod-tab" data-view="topology">2. L2/L3 拓撲 &amp; 根因分析</button>
+      <button class="mod-tab" data-view="chassis">3. 交換器面板 &amp; 機房機櫃 <span class="badge-count" id="navDevCount">—</span></button>
+      <button class="mod-tab" data-view="security">4. 資安控管與非法設備 <span class="badge-count alert" id="navRogueCount">0</span></button>
+      <button class="mod-tab" data-view="monitoring">5. 流量瓶頸預警 &amp; 歷史稽核 <span class="badge-count warn" id="navBottleCount">0</span></button>
     </div>
+    <div class="kpi-strip" id="topKpiStrip"></div>
+  </nav>
 
-    <aside class="card">
-      <div class="card-header">
-        <h2 class="card-title">座位與網路拓撲詳情</h2>
-        <span id="inspectorBadge" class="mono" style="color:var(--text-muted)">請點選座位</span>
+  <main class="page-wrap">
+    <!-- ==================== 模組 1：空間與座位圖 ==================== -->
+    <section id="view-floorplan" class="view-pane active">
+      <div class="floor-controls">
+        <div id="unitPills" class="unit-pills"></div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+          <button id="btnEditMode" class="btn btn-sm">✥ 拖拉編輯座位</button>
+          <button id="btnOpenAddSeat" class="btn btn-sm">+ 新增座位 / 插座</button>
+          <label class="btn btn-sm" title="支援 PNG / JPG / SVG / CAD (.dxf) 平面圖上傳並儲存">
+            ⬆ 上傳平面圖 (PNG/SVG/DXF)
+            <input id="bgUpload" type="file" accept=".png,.jpg,.jpeg,.svg,.dxf,image/png,image/svg+xml,image/jpeg" style="display:none" />
+          </label>
+          <button id="btnResetBg" class="btn btn-sm" style="display:none;">↺ 恢復向量底圖</button>
+        </div>
       </div>
-      <div id="inspectorBody" class="inspector-body">
-        <div class="empty-state">點擊左側座位或下方交換器實體埠，即可檢視完整拓撲與一鍵維運工具。</div>
+
+      <div class="filter-bar">
+        <div id="statusPills" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+        <select id="deptFilter"><option value="all">全部部門</option></select>
+        <select id="vlanFilter">
+          <option value="all">全部 VLAN 網段</option>
+          <option value="10">VLAN 10 — 一般辦公網段</option>
+          <option value="20">VLAN 20 — 語音話機網段</option>
+          <option value="30">VLAN 30 — 專案/工程網段</option>
+          <option value="40">VLAN 40 — 事務機/物聯網</option>
+          <option value="50">VLAN 50 — 隔離專網</option>
+          <option value="99">VLAN 99 — 未分配空位</option>
+          <option value="999">VLAN 999 — 資安隔離</option>
+        </select>
+        <label class="layer-toggle"><input type="checkbox" id="layerAp" checked /> 無線 AP 涵蓋圖層</label>
+        <label class="layer-toggle"><input type="checkbox" id="layerJack" checked /> 顯示插座/Port</label>
+        <label class="layer-toggle"><input type="checkbox" id="layerCable" checked /> 實體跳線追蹤線</label>
       </div>
-    </aside>
+
+      <div class="seat-workspace">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 id="mapTitle" class="card-title">空間平面圖</h2>
+              <div id="mapSub" style="font-size:11.5px;color:var(--text-muted);"></div>
+            </div>
+            <div style="font-size:11.5px;color:var(--text-muted);" id="scanMeta">已載入雙向拓撲</div>
+          </div>
+          <div id="editBanner" class="edit-banner">
+            <span>拖拉編輯模式已開啟：按住座位卡片即可調整位置 (X%, Y%) 並自動寫入資料庫。</span>
+            <button id="btnFinishEdit" class="btn btn-sm btn-primary">完成編輯</button>
+          </div>
+          <div id="rcaFloorBanner" class="rca-banner">
+            <span id="rcaFloorMsg">RCA 影響範圍標示中</span>
+            <button id="btnClearRca" class="btn btn-sm">清除 RCA 標示</button>
+          </div>
+          <div id="mapStage" class="map-stage-wrap">
+            <svg id="floorSvg" class="map-bg-svg" viewBox="0 0 1200 720" preserveAspectRatio="none"></svg>
+            <img id="customBgImg" class="map-bg-img" alt="自訂樓層平面圖" style="display:none" />
+            <svg id="linkOverlay" class="map-overlay-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
+            <div id="seatLayer" class="seat-layer"></div>
+          </div>
+        </div>
+
+        <aside class="card">
+          <div class="card-header">
+            <h2 class="card-title" id="inspectorTitle">座位與埠位雙向詳情</h2>
+            <span id="inspectorBadge" class="mono" style="color:var(--text-muted);">—</span>
+          </div>
+          <div id="inspectorBody" class="inspector-body"></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ==================== 模組 2：L2/L3 拓撲 & 根因分析 (RCA) ==================== -->
+    <section id="view-topology" class="view-pane">
+      <div class="topo-layout">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">L2 / L3 網路實體拓撲圖</h2>
+              <div style="font-size:11.5px;color:var(--text-muted);">邊界防火牆 → 核心交換器 → 樓層接入交換器 → 無線基地台、伺服器與終端座位</div>
+            </div>
+            <div style="display:flex;gap:10px;font-size:11.5px;color:var(--text-muted);align-items:center;">
+              <span><span class="dot dot-ok"></span> 正常</span>
+              <span><span class="dot dot-warn"></span> 高負載/降級</span>
+              <span><span class="dot dot-err"></span> 斷線/RCA 受影響</span>
+              <button id="btnRefreshTopo" class="btn btn-sm">⟳ 更新拓撲</button>
+            </div>
+          </div>
+          <div class="topo-canvas-wrap">
+            <svg id="topologySvg" class="topo-svg" viewBox="0 0 1180 640"></svg>
+          </div>
+        </div>
+
+        <aside class="card">
+          <div class="card-header">
+            <h2 class="card-title">設備節點與根因分析 (RCA)</h2>
+            <span id="rcaTargetBadge" class="mono" style="color:var(--text-muted);">請點選左側設備</span>
+          </div>
+          <div id="topoInspector" class="inspector-body"></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ==================== 模組 3：交換器實體面板 & 機房機櫃 ==================== -->
+    <section id="view-chassis" class="view-pane">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">交換器實體埠面板（點擊埠位瞬間定位對應座位）</h2>
+          <div style="display:flex;gap:10px;font-size:11.5px;color:var(--text-muted);">
+            <span><span class="dot dot-ok"></span> 存取埠 UP</span>
+            <span><span class="dot dot-info"></span> 高速上行/伺服器</span>
+            <span><span class="dot" style="background:#22d3ee;"></span> 無線 AP PoE+</span>
+            <span><span class="dot dot-warn"></span> 非法 MAC</span>
+            <span><span class="dot dot-err"></span> 斷線/已停用</span>
+          </div>
+        </div>
+        <div id="chassisContainer" style="padding:14px;display:flex;flex-direction:column;gap:12px;"></div>
+      </div>
+
+      <div style="margin-top:16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <h2 style="margin:0;font-size:15px;">機房機櫃配置總覽（MDF / IDF Rack Elevation）</h2>
+          <span style="font-size:12px;color:var(--text-muted);">點擊任一機櫃設備可切換至對應交換器面板或執行 RCA 影響評估</span>
+        </div>
+        <div id="racksContainer" class="racks-grid"></div>
+      </div>
+    </section>
+
+    <!-- ==================== 模組 4：資安控管與非法設備偵測 ==================== -->
+    <section id="view-security" class="view-pane">
+      <div class="summary-row" id="secSummaryRow"></div>
+      <div class="card" style="margin-bottom:14px;">
+        <div class="card-header">
+          <h2 class="card-title">非法設備偵測與資安策略（Rogue Device Detection &amp; Auto-Block）</h2>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+            <label class="layer-toggle" style="background:var(--warn-bg);color:var(--warn);border-color:#f59e0b80;">
+              <input type="checkbox" id="toggleAutoBlock" /> 偵測非法 MAC 時自動隔離至 Quarantine VLAN
+            </label>
+            <span class="mono" style="font-size:12px;">隔離 VLAN: <strong id="lblQuarantineVlan">999</strong></span>
+            <button id="btnScanSecurity" class="btn btn-sm btn-primary">⟳ 立即執行資安掃描</button>
+          </div>
+        </div>
+        <div id="roguesTableWrap" class="table-scroll"></div>
+      </div>
+    </section>
+
+    <!-- ==================== 模組 5：流量瓶頸預警 & 歷史稽核 ==================== -->
+    <section id="view-monitoring" class="view-pane">
+      <div class="card" style="margin-bottom:14px;">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">鏈路流量與瓶頸預警（NMS 監控指標同步）</h2>
+            <div style="font-size:11.5px;color:var(--text-muted);" id="zabbixMeta">告警門檻：頻寬 ≥ 75% 或 封包遺失 ≥ 0.5%</div>
+          </div>
+          <button id="btnSyncZabbix" class="btn btn-sm btn-primary">⟳ 同步監控流量指標</button>
+        </div>
+        <div id="trafficTableWrap" class="table-scroll"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">設備插拔、IP 變更與座位異動歷史軌跡</h2>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <select id="historyTypeFilter" style="padding:4px 7px;font-size:12px;border-radius:6px;border:1px solid var(--border-strong);">
+                <option value="all">全部異動事件</option>
+                <option value="rogue_detected">非法設備偵測</option>
+                <option value="port_blocked">資安阻斷/停用</option>
+                <option value="link_up">設備上線 (Link Up)</option>
+                <option value="link_down">設備離線 (Link Down)</option>
+                <option value="ip_change">IP 位址變更</option>
+                <option value="seat_move">人員/座位異動</option>
+              </select>
+              <button id="btnExportHistory" class="btn btn-sm">⬇ 匯出 CSV</button>
+            </div>
+          </div>
+          <div id="historyTableWrap" class="table-scroll"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">維運稽核日誌 &amp; GELF 集中日誌轉發</h2>
+              <div style="font-size:11px;color:var(--text-muted);" id="graylogMeta">GELF 1.1 Log Forwarder</div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button id="btnTestGraylog" class="btn btn-sm btn-warn">⚡ 測試 GELF 推播</button>
+              <button id="btnExportLogs" class="btn btn-sm">⬇ 匯出 CSV</button>
+            </div>
+          </div>
+          <div id="auditLogsWrap" class="table-scroll"></div>
+        </div>
+      </div>
+    </section>
   </main>
 
-  <section class="bottom-wrap">
-    <div class="card">
-      <div class="data-tabs">
-        <button class="data-tab active" data-tab="panel">交換器實體面板 (Aruba 8100 24P 10G / 6100 48P)</button>
-        <button class="data-tab" data-tab="table">全樓層拓撲總表 (v_seat_topology)</button>
-        <button class="data-tab" data-tab="logs">自動探索與維運日誌 (audit_logs)</button>
-        <button class="data-tab" data-tab="devices">納管交換器清冊 (network_devices)</button>
+  <!-- 新增座位與資訊插座 Modal -->
+  <div id="addSeatModal" class="modal-backdrop">
+    <div class="modal-card">
+      <div class="card-header">
+        <h3 class="card-title">新增座位與資訊插座 (Wall Jack)</h3>
+        <button id="btnCloseAddModal" class="btn btn-sm">✕</button>
       </div>
-      <div id="bottomContent"></div>
+      <div class="modal-body">
+        <div class="form-row">
+          <label>座位編號 (Seat ID)</label>
+          <input id="newSeatId" type="text" placeholder="例如: A-S15" />
+        </div>
+        <div class="form-row">
+          <label>所屬區域 (Zone)</label>
+          <input id="newSeatZone" type="text" value="新增辦公區" />
+        </div>
+        <div class="form-row">
+          <label>資訊插座編號 (Wall Jack ID)</label>
+          <input id="newJackId" type="text" placeholder="例如: A-J15" />
+        </div>
+        <div class="form-row">
+          <label>跳線面板位置 (Patch Panel Pos)</label>
+          <input id="newPatchPos" type="text" placeholder="例如: PP1-P15" />
+        </div>
+        <div class="form-row">
+          <label>對應交換器與埠號 (Switch Port)</label>
+          <div style="display:flex;gap:8px;">
+            <input id="newSwitchId" type="text" style="flex:1;" readonly />
+            <input id="newSwitchPort" type="text" placeholder="例如: 1/1/15" style="width:120px;" />
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+          <button id="btnCancelAddSeat" class="btn">取消</button>
+          <button id="btnConfirmAddSeat" class="btn btn-primary">建立座位節點</button>
+        </div>
+      </div>
     </div>
-  </section>
+  </div>
 
   <div id="toast" class="toast"></div>
 
-  <script>
-    const state = {
-      floors: [],
-      allSeats: [],
-      logs: [],
-      devices: [],
-      activeFloor: '5F',
-      statusFilter: 'all',
-      searchQuery: '',
-      selectedSeatId: '5F-S03',
-      selectedSwitchId: 'SW-5F-6100-01',
-      switchPortsCache: {},
-      selectedPortInfo: null,
-      editMode: false,
-      bottomTab: 'panel',
-      customFloorImages: {},
-    };
-
-    const IDF_COORDS = { '5F': { x: 86, y: 74 }, '6F': { x: 86, y: 46 } };
-    const VLAN_OPTIONS = [
-      { id: 10, label: 'VLAN 10 — 辦公一般網段' },
-      { id: 20, label: 'VLAN 20 — IP Phone 語音' },
-      { id: 30, label: 'VLAN 30 — 研發專網' },
-      { id: 40, label: 'VLAN 40 — 事務機/物聯網' },
-      { id: 50, label: 'VLAN 50 — 財務隔離專網' },
-      { id: 99, label: 'VLAN 99 — 隔離/未分配' },
-    ];
-
-    function showToast(msg) {
-      const el = document.getElementById('toast');
-      el.textContent = msg;
-      el.classList.add('show');
-      clearTimeout(showToast._t);
-      showToast._t = setTimeout(() => el.classList.remove('show'), 3400);
-    }
-
-    async function api(path, opts = {}) {
-      const res = await fetch(path, { headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) }, ...opts });
-      if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
-      return res.json();
-    }
-
-    async function loadSwitchPorts(switchId) {
-      const data = await api(`/api/devices/${encodeURIComponent(switchId)}/ports`);
-      state.switchPortsCache[switchId] = data;
-      return data;
-    }
-
-    async function loadAllData() {
-      const [health, floors, seats, logs, devices] = await Promise.all([
-        api('/api/health'),
-        api('/api/floors'),
-        api('/api/seats'),
-        api('/api/audit-logs?limit=30'),
-        api('/api/devices'),
-      ]);
-      state.floors = floors;
-      state.allSeats = seats;
-      state.logs = logs;
-      state.devices = devices;
-      await loadSwitchPorts(state.selectedSwitchId);
-      const badge = document.getElementById('modeBadge');
-      badge.textContent = health.discovery_mode === 'production'
-        ? `Aruba 正式內網模式 (${health.database_engine})`
-        : `範例模擬模式 (Mock · ${health.database_engine})`;
-      renderAll();
-    }
-
-    function drawArchitecturalFloorplan(floor) {
-      const svg = document.getElementById('floorSvg');
-      const customImg = document.getElementById('customBgImg');
-      if (state.customFloorImages[floor]) {
-        customImg.src = state.customFloorImages[floor];
-        customImg.style.display = 'block';
-        svg.style.display = 'none';
-        return;
-      }
-      customImg.style.display = 'none';
-      svg.style.display = 'block';
-
-      if (floor === '5F') {
-        svg.innerHTML = `
-          <rect x="24" y="24" width="1152" height="672" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
-          <rect x="48" y="48" width="600" height="310" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
-          <text x="68" y="80" fill="#475569" font-size="16" font-weight="700">研發 A 區 (SW-5F-6100-01 · Port 1/1/1~8 · VLAN 30)</text>
-          <rect x="96" y="132" width="510" height="44" rx="6" fill="#e2e8f0" opacity="0.55"/>
-          <rect x="96" y="254" width="510" height="44" rx="6" fill="#e2e8f0" opacity="0.55"/>
-          <text x="290" y="396" fill="#94a3b8" font-size="14" letter-spacing="4">主要走道 CORRIDOR</text>
-          <rect x="48" y="418" width="520" height="252" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
-          <text x="68" y="448" fill="#475569" font-size="16" font-weight="700">系統維運 B 區 (SW-5F-6100-01 · Port 1/1/25~30 · VLAN 10)</text>
-          <rect x="96" y="468" width="405" height="44" rx="6" fill="#e2e8f0" opacity="0.55"/>
-          <rect x="96" y="582" width="405" height="44" rx="6" fill="#e2e8f0" opacity="0.55"/>
-          <rect x="690" y="48" width="456" height="295" rx="10" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
-          <text x="712" y="80" fill="#1e40af" font-size="16" font-weight="700">玉山會議室 (Port 1/1/44 · Polycom 語音)</text>
-          <rect x="780" y="140" width="240" height="120" rx="22" fill="#dbeafe" stroke="#93c5fd"/>
-          <rect x="598" y="418" width="280" height="252" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
-          <text x="618" y="448" fill="#475569" font-size="15" font-weight="700">公共事務 / 影印區 (1/1/48)</text>
-          <rect x="910" y="418" width="236" height="252" rx="10" fill="#1e293b" stroke="#0f172a" stroke-width="2"/>
-          <text x="930" y="454" fill="#f8fafc" font-size="16" font-weight="700">5F-IDF-North 機櫃室</text>
-          <rect x="928" y="476" width="200" height="58" rx="6" fill="#334155" stroke="#38bdf8"/>
-          <text x="940" y="500" fill="#38bdf8" font-size="13" font-family="monospace" font-weight="700">SW-5F-6100-01</text>
-          <text x="940" y="520" fill="#cbd5e1" font-size="12">Aruba CX 6100 48P PoE+</text>
-          <text x="930" y="568" fill="#94a3b8" font-size="12">Uplink 1/1/49-50 (2x10G LAG1)</text>
-          <text x="930" y="592" fill="#38bdf8" font-size="12" font-family="monospace">→ CORE-8100-01 (1/1/1-2)</text>
-          <text x="930" y="628" fill="#94a3b8" font-size="12">ARP 來源: Aruba 8100 Core</text>
-        `;
-      } else {
-        svg.innerHTML = `
-          <rect x="24" y="24" width="1152" height="672" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
-          <rect x="48" y="48" width="760" height="270" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
-          <text x="68" y="80" fill="#475569" font-size="16" font-weight="700">業務拓展區 (SW-6F-6100-01 · Port 1/1/1~4 · VLAN 10)</text>
-          <rect x="112" y="160" width="600" height="52" rx="6" fill="#e2e8f0" opacity="0.55"/>
-          <rect x="48" y="388" width="380" height="282" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
-          <text x="68" y="420" fill="#475569" font-size="16" font-weight="700">人資行政區 (1/1/17~18 · VLAN 10)</text>
-          <rect x="110" y="465" width="265" height="52" rx="6" fill="#e2e8f0" opacity="0.55"/>
-          <rect x="454" y="388" width="354" height="282" rx="10" fill="#fff7ed" stroke="#fdba74" stroke-width="1.5"/>
-          <text x="474" y="420" fill="#9a3412" font-size="16" font-weight="700">財務會計區 (1/1/19~20 · VLAN 50)</text>
-          <rect x="492" y="465" width="268" height="52" rx="6" fill="#fed7aa" opacity="0.45"/>
-          <rect x="854" y="180" width="292" height="270" rx="10" fill="#1e293b" stroke="#0f172a" stroke-width="2"/>
-          <text x="876" y="216" fill="#f8fafc" font-size="16" font-weight="700">6F-IDF-East 機櫃室</text>
-          <rect x="874" y="240" width="252" height="60" rx="6" fill="#334155" stroke="#38bdf8"/>
-          <text x="888" y="264" fill="#38bdf8" font-size="13" font-family="monospace" font-weight="700">SW-6F-6100-01</text>
-          <text x="888" y="286" fill="#cbd5e1" font-size="12">Aruba CX 6100 48P PoE+</text>
-          <text x="876" y="336" fill="#94a3b8" font-size="12">Uplink 1/1/49-50 (2x10G LAG2)</text>
-          <text x="876" y="362" fill="#38bdf8" font-size="12" font-family="monospace">→ CORE-8100-01 (1/1/3-4)</text>
-          <text x="876" y="408" fill="#cbd5e1" font-size="12">Core Switch: Aruba CX 8100 24P 10G</text>
-        `;
-      }
-    }
-
-    function matchesSearch(seat, q) {
-      if (!q) return true;
-      const needle = q.trim().toLowerCase();
-      return [seat.seat_id, seat.zone, seat.emp_id, seat.emp_name, seat.dept, seat.ext_number, seat.jack_id, seat.switch_id, seat.switch_port, seat.ip_address, seat.mac_address, seat.expected_mac, seat.lldp_neighbor]
-        .some(v => String(v || '').toLowerCase().includes(needle));
-    }
-
-    function renderFloorTabs() {
-      const wrap = document.getElementById('floorTabs');
-      wrap.innerHTML = state.floors.map(f => `
-        <button class="tab-btn ${f.floor === state.activeFloor ? 'active' : ''}" data-floor="${f.floor}">
-          ${f.display_name} (${f.stats.total})
-        </button>
-      `).join('');
-      wrap.querySelectorAll('button').forEach(btn => {
-        btn.onclick = () => { state.activeFloor = btn.dataset.floor; renderAll(); };
-      });
-    }
-
-    function renderStatusPills() {
-      const floorSeats = state.allSeats.filter(s => s.floor === state.activeFloor);
-      const counts = {
-        all: floorSeats.length,
-        normal: floorSeats.filter(s => s.health_status === 'normal').length,
-        anomaly: floorSeats.filter(s => s.health_status === 'anomaly').length,
-        down: floorSeats.filter(s => s.health_status === 'down').length,
-        vacant: floorSeats.filter(s => s.health_status === 'vacant').length,
-      };
-      const items = [
-        { key: 'all', label: `全部 (${counts.all})`, dot: '' },
-        { key: 'normal', label: `正常連線 (${counts.normal})`, dot: 'dot-ok' },
-        { key: 'anomaly', label: `異常告警 (${counts.anomaly})`, dot: 'dot-warn' },
-        { key: 'down', label: `Port Down (${counts.down})`, dot: 'dot-err' },
-        { key: 'vacant', label: `空位 (${counts.vacant})`, dot: 'dot-vacant' },
-      ];
-      const wrap = document.getElementById('statusPills');
-      wrap.innerHTML = items.map(it => `
-        <button class="pill ${state.statusFilter === it.key ? 'active' : ''}" data-status="${it.key}">
-          ${it.dot ? `<span class="dot ${it.dot}"></span>` : ''}${it.label}
-        </button>
-      `).join('');
-      wrap.querySelectorAll('button').forEach(btn => {
-        btn.onclick = () => { state.statusFilter = btn.dataset.status; renderMap(); renderStatusPills(); };
-      });
-    }
-
-    function renderLinkOverlay() {
-      const svg = document.getElementById('linkOverlay');
-      const seat = state.allSeats.find(s => s.seat_id === state.selectedSeatId && s.floor === state.activeFloor);
-      if (!seat || !seat.switch_id) { svg.innerHTML = ''; return; }
-      const idf = IDF_COORDS[seat.floor] || { x: 88, y: 70 };
-      const stroke = seat.health_status === 'anomaly' ? '#d97706' : seat.health_status === 'down' ? '#dc2626' : '#2563eb';
-      svg.innerHTML = `
-        <line x1="${seat.pos_x}" y1="${seat.pos_y}" x2="${idf.x}" y2="${idf.y}" stroke="${stroke}" stroke-width="0.45" stroke-dasharray="1.2 0.8" opacity="0.85" />
-        <circle cx="${idf.x}" cy="${idf.y}" r="1.1" fill="${stroke}" />
-      `;
-    }
-
-    function renderMap() {
-      const floorObj = state.floors.find(f => f.floor === state.activeFloor);
-      document.getElementById('mapTitle').textContent = floorObj ? floorObj.display_name : state.activeFloor;
-      drawArchitecturalFloorplan(state.activeFloor);
-
-      const q = state.searchQuery.trim();
-      const jumpBar = document.getElementById('searchJump');
-      if (q) {
-        const otherMatches = state.allSeats.filter(s => s.floor !== state.activeFloor && matchesSearch(s, q));
-        if (otherMatches.length > 0) {
-          const first = otherMatches[0];
-          jumpBar.innerHTML = `
-            <span>其他樓層找到 <strong>${otherMatches.length}</strong> 筆符合「${q}」：${first.floor} ${first.seat_id} (${first.emp_name || first.jack_id || ''})</span>
-            <button class="btn btn-sm btn-primary" id="jumpFloorBtn">切換至 ${first.floor} 定位</button>
-          `;
-          jumpBar.classList.add('show');
-          document.getElementById('jumpFloorBtn').onclick = () => { state.activeFloor = first.floor; state.selectedSeatId = first.seat_id; renderAll(); };
-        } else { jumpBar.classList.remove('show'); }
-      } else { jumpBar.classList.remove('show'); }
-
-      const layer = document.getElementById('seatLayer');
-      const seats = state.allSeats.filter(s => s.floor === state.activeFloor);
-      layer.innerHTML = '';
-
-      seats.forEach(seat => {
-        const matchQ = matchesSearch(seat, q);
-        const matchStatus = state.statusFilter === 'all' || seat.health_status === state.statusFilter;
-        const visible = matchQ && matchStatus;
-
-        const node = document.createElement('div');
-        node.className = [
-          'seat-node', `status-${seat.health_status}`,
-          seat.seat_id === state.selectedSeatId ? 'selected' : '',
-          !visible ? 'dimmed' : '',
-          q && matchQ ? 'match-highlight' : '',
-        ].join(' ');
-        node.style.left = `${seat.pos_x}%`;
-        node.style.top = `${seat.pos_y}%`;
-
-        const dotClass = seat.health_status === 'normal' ? 'dot-ok' : seat.health_status === 'anomaly' ? 'dot-warn' : seat.health_status === 'down' ? 'dot-err' : 'dot-vacant';
-        node.innerHTML = `
-          <div class="seat-top"><span>${seat.seat_id}</span><span class="dot ${dotClass}"></span></div>
-          <div class="seat-name">${seat.emp_name || (seat.lldp_device_type === 'Printer' ? '事務機專線' : seat.lldp_device_type === 'IP Phone' ? '會議室話機' : '空位')}</div>
-          <div class="seat-sub">${seat.ext_number ? `#${seat.ext_number}` : (seat.switch_port || '未跳線')}</div>
-        `;
-
-        node.addEventListener('click', () => {
-          if (node._justDragged) { node._justDragged = false; return; }
-          state.selectedSeatId = seat.seat_id;
-          renderMap();
-          renderInspector();
-        });
-
-        node.addEventListener('pointerdown', (e) => {
-          if (!state.editMode) return;
-          e.preventDefault();
-          const rect = document.getElementById('mapStage').getBoundingClientRect();
-          let moved = false;
-          node.classList.add('dragging');
-          node.setPointerCapture(e.pointerId);
-          const onMove = (ev) => {
-            moved = true;
-            seat.pos_x = Number(Math.min(96, Math.max(4, ((ev.clientX - rect.left) / rect.width) * 100)).toFixed(1));
-            seat.pos_y = Number(Math.min(94, Math.max(6, ((ev.clientY - rect.top) / rect.height) * 100)).toFixed(1));
-            node.style.left = `${seat.pos_x}%`;
-            node.style.top = `${seat.pos_y}%`;
-            if (state.selectedSeatId === seat.seat_id) renderLinkOverlay();
-          };
-          const onUp = async (ev) => {
-            node.classList.remove('dragging');
-            node.releasePointerCapture(ev.pointerId);
-            node.removeEventListener('pointermove', onMove);
-            node.removeEventListener('pointerup', onUp);
-            if (moved) {
-              node._justDragged = true;
-              await api(`/api/seats/${encodeURIComponent(seat.seat_id)}`, { method: 'PATCH', body: JSON.stringify({ pos_x: seat.pos_x, pos_y: seat.pos_y }) });
-              showToast(`已儲存 ${seat.seat_id} 新座標 (${seat.pos_x}%, ${seat.pos_y}%)`);
-              state.logs = await api('/api/audit-logs?limit=30');
-              renderBottom();
-              if (state.selectedSeatId === seat.seat_id) renderInspector();
-            }
-          };
-          node.addEventListener('pointermove', onMove);
-          node.addEventListener('pointerup', onUp);
-        });
-        layer.appendChild(node);
-      });
-      renderLinkOverlay();
-    }
-
-    function renderInspector() {
-      const body = document.getElementById('inspectorBody');
-      const badge = document.getElementById('inspectorBadge');
-      const seat = state.allSeats.find(s => s.seat_id === state.selectedSeatId);
-      if (!seat) {
-        badge.textContent = '請點選座位';
-        body.innerHTML = '<div class="empty-state">點擊左側座位或下方交換器埠號查看詳情。</div>';
-        return;
-      }
-
-      badge.textContent = `${seat.floor} · ${seat.seat_id}`;
-      const statusMap = {
-        normal: ['chip-normal', '● 正常連線 (UP)'],
-        anomaly: ['chip-anomaly', '▲ 異常告警 (MAC 不符)'],
-        down: ['chip-down', '● Port Down'],
-        vacant: ['chip-vacant', '○ 空位 / 未連線'],
-      };
-      const [chipCls, chipText] = statusMap[seat.health_status] || statusMap.vacant;
-
-      body.innerHTML = `
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-          <div>
-            <div style="font-size:17px;font-weight:700;">${seat.emp_name || '未指派人員'} ${seat.ext_number ? `<span class="mono" style="color:var(--primary)">#${seat.ext_number}</span>` : ''}</div>
-            <div style="font-size:12px;color:var(--text-muted);">${seat.dept || seat.zone || '公共設施'} ${seat.title ? `· ${seat.title}` : ''}</div>
-          </div>
-          <span class="status-chip ${chipCls}">${chipText}</span>
-        </div>
-
-        ${seat.anomaly_flag || seat.anomaly_reason ? `
-          <div class="alert-box">
-            <strong>告警說明：</strong>${seat.anomaly_reason || '偵測到非預期 MAC 位址接入'}
-            ${seat.anomaly_flag && seat.mac_address ? `<div style="margin-top:6px;"><button id="btnApproveMac" class="btn btn-sm btn-warn">✓ 核准此 MAC 為資產紀錄</button></div>` : ''}
-          </div>
-        ` : ''}
-
-        <div class="section-block">
-          <div class="section-label"><span>一、實體接線層（資訊座 ↔ Aruba 6100）</span><span class="mono">(${seat.pos_x}%, ${seat.pos_y}%)</span></div>
-          <div class="kv-grid">
-            <div class="kv-k">資訊座編號</div><div class="kv-v mono">${seat.jack_id || '—'}</div>
-            <div class="kv-k">機房 / 配線架</div><div class="kv-v mono">${seat.idf_room || '—'} ${seat.patch_panel_pos ? `/ ${seat.patch_panel_pos}` : ''}</div>
-            <div class="kv-k">交換器設備</div><div class="kv-v mono">${seat.switch_id || '—'}</div>
-            <div class="kv-k">實體埠號</div><div class="kv-v mono" style="color:var(--primary)">${seat.switch_port || '—'}</div>
-          </div>
-        </div>
-
-        <div class="section-block">
-          <div class="section-label"><span>二、動態探索層（AOS-CX + 8100 Core ARP）</span><span class="mono">${seat.speed_mbps || '—'}</span></div>
-          <div class="kv-grid">
-            <div class="kv-k">VLAN / 狀態</div><div class="kv-v mono">VLAN ${seat.vlan ?? '—'} · ${(seat.port_status || '—').toUpperCase()}</div>
-            <div class="kv-k">即時 IP 位址</div><div class="kv-v mono">${seat.ip_address || '—'}</div>
-            <div class="kv-k">偵測 MAC</div><div class="kv-v mono">${seat.mac_address || '—'}</div>
-            <div class="kv-k">核准資產 MAC</div><div class="kv-v mono">${seat.expected_mac || '未設定'}</div>
-            <div class="kv-k">LLDP 裝置</div><div class="kv-v">${seat.lldp_device_type || '—'} ${seat.lldp_neighbor ? `<span class="mono" style="color:var(--text-muted)">(${seat.lldp_neighbor})</span>` : ''}</div>
-            <div class="kv-k">PoE 供電</div><div class="kv-v mono">${seat.poe_status || 'off'} ${seat.poe_watts ? `(${seat.poe_watts}W)` : ''}</div>
-          </div>
-        </div>
-
-        <div class="section-block">
-          <div class="section-label"><span>三、Aruba AOS-CX 一鍵維運操作</span></div>
-          ${seat.switch_id && seat.switch_port ? `
-            <div class="ops-row"><button id="btnBouncePoe" class="btn btn-sm btn-warn">⚡ 重啟 PoE（重開話機）</button></div>
-            <div class="ops-row">
-              <select id="vlanSelect" style="flex:1;">${VLAN_OPTIONS.map(v => `<option value="${v.id}" ${seat.vlan === v.id ? 'selected' : ''}>${v.label}</option>`).join('')}</select>
-              <button id="btnChangeVlan" class="btn btn-sm btn-primary">切換 VLAN</button>
-            </div>
-            <pre id="cliPreview" class="cli-preview"></pre>
-          ` : '<div style="font-size:12px;color:var(--text-muted)">尚未綁定交換器實體埠。</div>'}
-        </div>
-
-        <div class="section-block">
-          <div class="section-label"><span>四、人員搬遷 / 座位快速異動</span></div>
-          <div class="ops-row">
-            <input id="editEmpName" type="text" placeholder="同仁姓名（清空釋出）" value="${seat.emp_name || ''}" style="flex:1;" />
-            <input id="editEmpExt" type="text" placeholder="分機" value="${seat.ext_number || ''}" style="width:76px;" />
-          </div>
-          <div class="ops-row">
-            <input id="editEmpDept" type="text" placeholder="部門" value="${seat.dept || ''}" style="flex:1;" />
-            <button id="btnSaveEmp" class="btn btn-sm">儲存綁定</button>
-          </div>
-        </div>
-      `;
-
-      const cliBox = document.getElementById('cliPreview');
-      const btnPoe = document.getElementById('btnBouncePoe');
-      if (btnPoe) {
-        btnPoe.onclick = async () => {
-          try {
-            const res = await api(`/api/ports/${encodeURIComponent(seat.switch_id)}/${seat.switch_port}/poe-bounce`, {
-              method: 'POST', body: JSON.stringify({ operator: 'it-admin', reason: `座位 ${seat.seat_id} 話機重啟` }),
-            });
-            showToast(res.message);
-            await loadAllData();
-            const el = document.getElementById('cliPreview');
-            if (el && res.commands_preview) { el.textContent = res.commands_preview.join('\n'); el.classList.add('show'); }
-          } catch (err) { showToast(`執行失敗：${err.message}`); }
-        };
-      }
-      const btnVlan = document.getElementById('btnChangeVlan');
-      if (btnVlan) {
-        btnVlan.onclick = async () => {
-          const vlan = Number(document.getElementById('vlanSelect').value);
-          try {
-            const res = await api(`/api/ports/${encodeURIComponent(seat.switch_id)}/${seat.switch_port}/vlan`, {
-              method: 'POST', body: JSON.stringify({ vlan, operator: 'it-admin', reason: `座位 ${seat.seat_id} VLAN 變更` }),
-            });
-            showToast(res.message);
-            await loadAllData();
-            const el = document.getElementById('cliPreview');
-            if (el && res.commands_preview) { el.textContent = res.commands_preview.join('\n'); el.classList.add('show'); }
-          } catch (err) { showToast(`執行失敗：${err.message}`); }
-        };
-      }
-      const btnApprove = document.getElementById('btnApproveMac');
-      if (btnApprove) {
-        btnApprove.onclick = async () => {
-          await api(`/api/seats/${encodeURIComponent(seat.seat_id)}`, { method: 'PATCH', body: JSON.stringify({ expected_mac: seat.mac_address }) });
-          await api('/api/discovery/scan', { method: 'POST', body: JSON.stringify({ simulate_event: false, operator: 'it-admin' }) });
-          showToast(`已核准 ${seat.mac_address} 為 ${seat.seat_id} 資產 MAC`);
-          await loadAllData();
-        };
-      }
-      document.getElementById('btnSaveEmp').onclick = async () => {
-        await api(`/api/seats/${encodeURIComponent(seat.seat_id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({
-            emp_name: document.getElementById('editEmpName').value,
-            ext_number: document.getElementById('editEmpExt').value || null,
-            dept: document.getElementById('editEmpDept').value || null,
-          }),
-        });
-        showToast(`已更新 ${seat.seat_id} 人員綁定`);
-        await loadAllData();
-      };
-    }
-
-    function renderSwitchPanel() {
-      const container = document.getElementById('bottomContent');
-      const data = state.switchPortsCache[state.selectedSwitchId];
-      if (!data) {
-        container.innerHTML = '<div style="padding:20px;color:var(--text-muted);">載入交換器面板中...</div>';
-        return;
-      }
-      const { device, ports } = data;
-      const isCore8100 = device.switch_id.includes('8100');
-      const mainPorts = ports.filter(p => p.port_num <= device.port_count);
-      const uplinkPorts = ports.filter(p => p.port_num > device.port_count);
-
-      // Split main ports into hardware blocks (blocks of 12 for 48P 6100 or 24P 8100)
-      const groups = [];
-      for (let i = 0; i < mainPorts.length; i += 12) groups.push(mainPorts.slice(i, i + 12));
-
-      const portCls = (p) => {
-        if (p.anomaly_flag) return 'p-anomaly';
-        if (p.port_status === 'up' && (p.port_role === 'uplink' || p.port_role === 'trunk' || p.port_role === 'server')) return 'p-uplink-up';
-        if (p.port_status === 'up') return 'p-up';
-        if (p.seat_id) return 'p-down-patched';
-        return '';
-      };
-
-      const renderCell = (p) => `
-        <button class="port-cell ${portCls(p)} ${state.selectedPortInfo && state.selectedPortInfo.switch_id === p.switch_id && state.selectedPortInfo.switch_port === p.switch_port ? 'active-port' : ''}"
-          data-port="${p.switch_port}" title="${p.switch_port} · ${p.port_description || ''} · ${p.emp_name || p.lldp_neighbor || p.port_status}">
-          <span class="port-led"></span>
-          <span>${p.port_num}</span>
-        </button>
-      `;
-
-      const sel = state.selectedPortInfo && state.selectedPortInfo.switch_id === device.switch_id
-        ? state.selectedPortInfo
-        : ports.find(p => p.port_status === 'up') || ports[0];
-
-      container.innerHTML = `
-        <div class="chassis-wrap">
-          <div class="switch-selector">
-            <div style="display:flex;flex-wrap:wrap;gap:6px;">
-              ${state.devices.map(d => `
-                <button class="btn btn-sm ${d.switch_id === state.selectedSwitchId ? 'btn-primary' : ''}" data-sw="${d.switch_id}">
-                  ${d.switch_id} (${d.port_count}P ${d.port_speed_spec}) · UP ${d.stats.ports_up}/${d.stats.total_ports}
-                </button>
-              `).join('')}
-            </div>
-            <div style="display:flex;gap:12px;font-size:12px;color:var(--text-muted);">
-              <span><span class="dot dot-ok"></span> 存取埠 UP</span>
-              <span><span class="dot" style="background:#38bdf8;"></span> 10G 上行/核心 UP</span>
-              <span><span class="dot dot-warn"></span> MAC 異常</span>
-              <span><span class="dot dot-err"></span> 已配座位 Down</span>
-            </div>
-          </div>
-
-          <div class="chassis-box">
-            <div class="chassis-head">
-              <div>
-                <strong style="font-size:14px;color:#38bdf8;">${device.switch_id}</strong>
-                <span style="margin-left:8px;color:#cbd5e1;">${device.model}</span>
-              </div>
-              <div class="mono" style="color:#94a3b8;">
-                Mgmt: ${device.mgmt_ip} · ${device.idf_room} · ${device.poe_capable ? `PoE 總功耗: ${state.devices.find(x => x.switch_id === device.switch_id)?.stats.poe_watts_total || 0}W` : '10G SFP+ Core (無 PoE)'}
-              </div>
-            </div>
-
-            <div class="chassis-grid">
-              ${groups.map(grp => `<div class="port-group">${grp.map(renderCell).join('')}</div>`).join('')}
-              <div class="port-group" style="border-color:#0284c7;">
-                ${uplinkPorts.map(renderCell).join('')}
-              </div>
-            </div>
-            <div style="margin-top:8px;display:flex;justify-content:space-between;font-size:11px;color:#94a3b8;" class="mono">
-              <span>${isCore8100 ? 'Port 1/1/1 ~ 1/1/24 : 24x 10G SFP+ 核心下連/伺服器埠' : 'Port 1/1/1 ~ 1/1/48 : 48x 1G RJ45 Class4 PoE+ 樓層資訊座存取埠'}</span>
-              <span>${isCore8100 ? 'Port 1/1/25 ~ 1/1/28 : 4x 40/100G QSFP28' : 'Port 1/1/49 ~ 1/1/52 : 4x 10G SFP+ Uplink → CORE-8100-01'}</span>
-            </div>
-          </div>
-
-          ${sel ? `
-            <div class="port-detail-bar">
-              <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;">
-                <strong class="mono" style="color:var(--primary);">${sel.switch_id} · ${sel.switch_port}</strong>
-                <span class="status-chip ${sel.anomaly_flag ? 'chip-anomaly' : sel.port_status === 'up' ? (sel.port_role === 'access' ? 'chip-normal' : 'chip-uplink') : 'chip-vacant'}" style="padding:2px 8px;font-size:11px;">
-                  ${sel.port_status.toUpperCase()} · ${sel.speed_mbps || 'auto'}
-                </span>
-                <span><strong>描述：</strong>${sel.port_description || '—'}</span>
-                <span><strong>VLAN：</strong><span class="mono">${sel.vlan ?? '—'}</span></span>
-                <span><strong>IP：</strong><span class="mono">${sel.ip_address || '—'}</span></span>
-                <span><strong>MAC：</strong><span class="mono">${sel.mac_address || '—'}</span></span>
-                <span><strong>LLDP 鄰居：</strong>${sel.lldp_neighbor || '—'}</span>
-                ${sel.seat_id ? `<span><strong>對應座位：</strong><strong style="color:var(--primary)">${sel.floor} ${sel.seat_id} (${sel.emp_name || '空位'})</strong></span>` : ''}
-              </div>
-              ${sel.seat_id ? `<button class="btn btn-sm btn-primary" id="btnJumpSeatFromPort">定位至座位圖 ${sel.seat_id}</button>` : ''}
-            </div>
-          ` : ''}
-        </div>
-      `;
-
-      container.querySelectorAll('[data-sw]').forEach(btn => {
-        btn.onclick = async () => {
-          state.selectedSwitchId = btn.dataset.sw;
-          state.selectedPortInfo = null;
-          await loadSwitchPorts(state.selectedSwitchId);
-          renderSwitchPanel();
-        };
-      });
-
-      container.querySelectorAll('.port-cell').forEach(btn => {
-        btn.onclick = () => {
-          const p = ports.find(x => x.switch_port === btn.dataset.port);
-          state.selectedPortInfo = p;
-          if (p && p.seat_id) {
-            state.activeFloor = p.floor;
-            state.selectedSeatId = p.seat_id;
-            renderFloorTabs();
-            renderStatusPills();
-            renderMap();
-            renderInspector();
-          }
-          renderSwitchPanel();
-        };
-      });
-
-      const jumpBtn = document.getElementById('btnJumpSeatFromPort');
-      if (jumpBtn && sel && sel.seat_id) {
-        jumpBtn.onclick = () => {
-          state.activeFloor = sel.floor;
-          state.selectedSeatId = sel.seat_id;
-          renderAll();
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        };
-      }
-    }
-
-    function renderBottom() {
-      if (state.bottomTab === 'panel') { renderSwitchPanel(); return; }
-      const container = document.getElementById('bottomContent');
-      if (state.bottomTab === 'table') {
-        const rows = state.allSeats.filter(s => matchesSearch(s, state.searchQuery));
-        container.innerHTML = `<div class="table-scroll"><table>
-          <thead><tr><th>樓層</th><th>座位</th><th>人員 / 分機</th><th>資訊座</th><th>Switch / Port</th><th>狀態</th><th>VLAN</th><th>即時 IP</th><th>偵測 MAC</th><th>LLDP 裝置</th></tr></thead>
-          <tbody>${rows.map(s => `
-            <tr class="clickable" data-seat="${s.seat_id}" data-floor="${s.floor}">
-              <td class="mono">${s.floor}</td><td class="mono"><strong>${s.seat_id}</strong></td>
-              <td>${s.emp_name || '空位'} ${s.ext_number ? `<span class="mono">#${s.ext_number}</span>` : ''}</td>
-              <td class="mono">${s.jack_id || '—'}</td><td class="mono">${s.switch_id || '—'} · ${s.switch_port || '—'}</td>
-              <td><span class="status-chip chip-${s.health_status}" style="padding:1px 8px;font-size:11px;">${s.health_status.toUpperCase()}</span></td>
-              <td class="mono">${s.vlan ?? '—'}</td><td class="mono">${s.ip_address || '—'}</td><td class="mono">${s.mac_address || '—'}</td><td>${s.lldp_device_type || '—'}</td>
-            </tr>`).join('')}</tbody></table></div>`;
-        container.querySelectorAll('tr.clickable').forEach(tr => {
-          tr.onclick = () => { state.activeFloor = tr.dataset.floor; state.selectedSeatId = tr.dataset.seat; renderAll(); };
-        });
-      } else if (state.bottomTab === 'logs') {
-        container.innerHTML = `<div class="table-scroll"><table>
-          <thead><tr><th>時間 (UTC)</th><th>事件</th><th>操作者</th><th>目標</th><th>內容</th></tr></thead>
-          <tbody>${state.logs.map(l => `
-            <tr><td class="mono">${String(l.created_at || '').replace('T', ' ').slice(0, 19)}</td><td class="mono">${l.event_type}</td><td class="mono">${l.operator}</td><td class="mono">${l.target_ref || '—'}</td><td style="white-space:normal;">${l.detail}</td></tr>`).join('')}</tbody></table></div>`;
-      } else {
-        container.innerHTML = `<div class="table-scroll"><table>
-          <thead><tr><th>設備 ID</th><th>型號</th><th>規格</th><th>管理 IP</th><th>機房</th><th>Port 使用率</th><th>PoE 總功耗</th></tr></thead>
-          <tbody>${state.devices.map(d => `
-            <tr class="clickable" data-sw-row="${d.switch_id}">
-              <td class="mono"><strong>${d.switch_id}</strong></td><td>${d.model}</td><td class="mono">${d.port_count}P ${d.port_speed_spec} + ${d.uplink_count} Uplink</td>
-              <td class="mono">${d.mgmt_ip}</td><td class="mono">${d.idf_room || '—'}</td>
-              <td class="mono">${d.stats.ports_up} UP / ${d.stats.total_ports} Total</td><td class="mono">${d.poe_capable ? `${d.stats.poe_watts_total}W` : 'N/A (Core)'}</td>
-            </tr>`).join('')}</tbody></table></div>`;
-        container.querySelectorAll('[data-sw-row]').forEach(tr => {
-          tr.onclick = async () => {
-            state.selectedSwitchId = tr.dataset.swRow;
-            state.bottomTab = 'panel';
-            document.querySelectorAll('.data-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === 'panel'));
-            await loadSwitchPorts(state.selectedSwitchId);
-            renderBottom();
-          };
-        });
-      }
-    }
-
-    function renderAll() {
-      renderFloorTabs();
-      renderStatusPills();
-      renderMap();
-      renderInspector();
-      renderBottom();
-    }
-
-    const searchInput = document.getElementById('searchInput');
-    const searchClear = document.getElementById('searchClear');
-    searchInput.addEventListener('input', (e) => { state.searchQuery = e.target.value; searchClear.style.display = state.searchQuery ? 'block' : 'none'; renderMap(); if (state.bottomTab === 'table') renderBottom(); });
-    searchClear.onclick = () => { searchInput.value = ''; state.searchQuery = ''; searchClear.style.display = 'none'; renderMap(); if (state.bottomTab === 'table') renderBottom(); };
-    document.getElementById('btnScan').onclick = async () => {
-      const res = await api('/api/discovery/scan', { method: 'POST', body: JSON.stringify({ simulate_event: true, operator: 'it-admin' }) });
-      document.getElementById('scanMeta').textContent = `最近掃描: ${res.scanned_at.replace('T', ' ').slice(0, 19)} UTC`;
-      showToast(res.message);
-      await loadAllData();
-    };
-    document.getElementById('btnEditMode').onclick = (e) => {
-      state.editMode = !state.editMode;
-      e.currentTarget.classList.toggle('btn-active', state.editMode);
-      document.getElementById('editBanner').classList.toggle('show', state.editMode);
-    };
-    document.getElementById('btnAddSeat').onclick = async () => {
-      const idx = state.allSeats.filter(s => s.floor === state.activeFloor).length + 1;
-      const seatId = `${state.activeFloor}-N${String(idx).padStart(2, '0')}`;
-      await api('/api/seats', { method: 'POST', body: JSON.stringify({ seat_id: seatId, floor: state.activeFloor, zone: '新增座位區', pos_x: 50, pos_y: 50 }) });
-      state.selectedSeatId = seatId;
-      showToast(`已新增座位 ${seatId}`);
-      await loadAllData();
-    };
-    document.getElementById('bgUpload').onchange = (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      state.customFloorImages[state.activeFloor] = URL.createObjectURL(file);
-      renderMap();
-      showToast(`已套用自訂 ${state.activeFloor} 平面圖底圖`);
-    };
-    document.getElementById('btnExportCsv').onclick = () => { window.location.href = '/api/export/audit-csv'; };
-    document.querySelectorAll('.data-tab').forEach(btn => {
-      btn.onclick = () => {
-        state.bottomTab = btn.dataset.tab;
-        document.querySelectorAll('.data-tab').forEach(b => b.classList.toggle('active', b === btn));
-        renderBottom();
-      };
-    });
-
-    loadAllData().catch(err => showToast(`連線失敗：${err.message}`));
-  </script>
+  <script src="/static/js/app.js"></script>
 </body>
 </html>

@@ -1,12 +1,13 @@
-"""正式環境 ARP / DHCP 租約採集器範本（Palo Alto XML API + Windows Server DHCP WinRM）。
+"""正式環境 ARP / DHCP / 目錄服務採集器（支援防火牆 XML API 與 Windows Server DHCP/AD WinRM）。
 
-負責補齊「MAC Address <-> IP Address」的最後一哩路。
+負責補齊「MAC Address <-> IP Address <-> 員工分機」的完整關聯。
 """
 
 from __future__ import annotations
 
 import json
 import xml.etree.ElementTree as ET
+from typing import Any
 
 from ..config import settings
 from .base import ArpDhcpCollector, ArpLeaseRecord
@@ -14,7 +15,7 @@ from .netmiko_collector import normalize_mac
 
 
 class PaloAltoArpCollector(ArpDhcpCollector):
-    """透過 Palo Alto 防火牆 XML API 抓取全網 ARP Table。"""
+    """透過防火牆 XML API 抓取全網 ARP Table。"""
 
     def __init__(self, host: str | None = None, api_key: str | None = None, verify_ssl: bool = False) -> None:
         self.host = host or settings.palo_alto_host
@@ -43,28 +44,32 @@ class PaloAltoArpCollector(ArpDhcpCollector):
                 records[norm] = ArpLeaseRecord(
                     mac_address=norm,
                     ip_address=ip,
-                    source="palo_alto_arp",
+                    source="firewall_arp",
                 )
         return records
 
 
 class WindowsDhcpCollector(ArpDhcpCollector):
-    """透過 WinRM / PowerShell 向 Windows Server DHCP 抓取最新 Lease 租約表。"""
+    """透過 WinRM / PowerShell 向 DHCP / AD 伺服器抓取最新租約與目錄資訊。"""
 
     def __init__(self, scopes: list[str] | None = None) -> None:
         self.host = settings.win_dhcp_host
         self.user = settings.win_dhcp_user
         self.password = settings.win_dhcp_pass
-        self.scopes = scopes or ["10.10.10.0", "10.10.20.0", "10.10.30.0", "10.10.50.0"]
+        self.scopes = scopes or ["10.0.10.0", "10.0.20.0", "10.0.30.0", "10.0.40.0", "10.0.50.0"]
 
-    def collect_arp_table(self) -> dict[str, ArpLeaseRecord]:
+    def _session(self):
         import winrm
 
-        session = winrm.Session(f"http://{self.host}:5985/wsman", auth=(self.user, self.password), transport="ntlm")
+        return winrm.Session(f"http://{self.host}:5985/wsman", auth=(self.user, self.password), transport="ntlm")
+
+    def collect_arp_table(self) -> dict[str, ArpLeaseRecord]:
+        session = self._session()
         scopes_ps = ",".join(f"'{s}'" for s in self.scopes)
         ps_script = (
             f"@({scopes_ps}) | ForEach-Object {{ "
-            "Get-DhcpServerv4Lease -ScopeId $_ | Select-Object IPAddress,ClientId,HostName "
+            "Get-DhcpServerv4Lease -ScopeId $_ -ErrorAction SilentlyContinue | "
+            "Select-Object IPAddress,ClientId,HostName "
             "} | ConvertTo-Json -Compress"
         )
         result = session.run_ps(ps_script)
@@ -84,7 +89,20 @@ class WindowsDhcpCollector(ArpDhcpCollector):
                 records[norm] = ArpLeaseRecord(
                     mac_address=norm,
                     ip_address=ip,
-                    source="windows_dhcp",
+                    source="dhcp_lease",
                     hostname=item.get("HostName"),
                 )
         return records
+
+    def collect_ad_users(self) -> list[dict[str, Any]]:
+        """自 Active Directory 匯入同仁姓名、部門、職稱、分機與帳號。"""
+        session = self._session()
+        ps_script = (
+            "Get-ADUser -Filter {Enabled -eq $true} -Properties DisplayName,Department,Title,OfficePhone,Mail,SamAccountName "
+            "| Select-Object SamAccountName,DisplayName,Department,Title,OfficePhone,Mail | ConvertTo-Json -Compress"
+        )
+        result = session.run_ps(ps_script)
+        if result.status_code != 0:
+            raise RuntimeError(result.std_err.decode("utf-8", errors="ignore"))
+        items = json.loads(result.std_out.decode("utf-8") or "[]")
+        return [items] if isinstance(items, dict) else items
