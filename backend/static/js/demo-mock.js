@@ -449,6 +449,49 @@
       });
     }
 
+    if (cleanPath === '/api/devices' && method === 'POST') {
+      const sid = body.switch_id.trim();
+      const fl = (body.floor || '').trim() || null;
+      if (fl && !store.floors.some(f => f.floor === fl)) {
+        store.floors.push({ floor: fl, building_floor: fl, unit_code: '1', display_name: `${fl} 辦公區`, dept_summary: '', rack_count: 1, idf_room: body.idf_room || `${fl}-IDF`, image_url: null });
+      }
+      const dev = {
+        switch_id: sid,
+        hostname: body.hostname || `${sid.toLowerCase()}.local`,
+        mgmt_ip: body.mgmt_ip,
+        vendor: body.vendor || 'aruba_aoscx',
+        model: body.model || 'Managed Switch',
+        os_version: body.device_role,
+        port_count: body.port_count || 48,
+        uplink_count: body.uplink_count || 4,
+        port_speed_spec: '1G PoE+',
+        poe_capable: body.poe_capable !== false,
+        device_role: body.device_role || 'access_switch',
+        floor: fl,
+        idf_room: body.idf_room || (fl ? `${fl}-IDF` : 'MDF'),
+        rack_name: body.rack_name || 'Rack-01',
+        rack_unit: body.rack_unit || 'U1',
+        parent_device_id: body.parent_device_id || null,
+        parent_port: body.parent_port || null,
+        device_status: 'up',
+        cpu_pct: 12.0,
+        mem_pct: 28.0,
+        connected_clients: 0,
+        serial_number: body.serial_number || null,
+        purchase_date: body.purchase_date || null,
+        maintenance_expiry: body.maintenance_expiry || null,
+      };
+      const idx = store.devices.findIndex(d => d.switch_id === sid);
+      if (idx >= 0) Object.assign(store.devices[idx], dev);
+      else store.devices.push(dev);
+      addLog('device_create', 'demo-user', sid, `新增設備 ${sid} (${dev.device_role} / ${dev.mgmt_ip})`);
+      return { status: 'ok', device: dev };
+    }
+
+    if (cleanPath === '/api/discovery/status' && method === 'GET') {
+      return { discovery_mode: 'static-demo', inventory_exists: false, yaml_devices_count: 0, db_devices_count: store.devices.length, db_switches_count: store.devices.filter(d => d.device_role.includes('switch')).length, ssh_username_configured: false, ssh_password_configured: false };
+    }
+
     if (cleanPath === '/api/devices/all/ports') {
       const out = {};
       store.devices.filter(d => d.device_role === 'core_switch' || d.device_role === 'access_switch').forEach(d => { out[d.switch_id] = getDevicePortsPayload(d.switch_id); });

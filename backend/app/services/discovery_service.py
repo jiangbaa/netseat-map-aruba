@@ -41,26 +41,60 @@ class DiscoveryService:
 
     def __init__(self, db: Database) -> None:
         self.db = db
+        self.inventory_raw: dict[str, Any] = {}
         self.switch_collector, self.arp_collectors = self._build_collectors()
         self.zabbix = ZabbixTelemetryClient()
+        if not settings.is_mock:
+            try:
+                self.sync_inventory_to_db()
+            except Exception:
+                pass
+
+    def _load_yaml_inventory(self) -> dict[str, Any]:
+        import yaml
+
+        inv_file = Path(settings.inventory_path)
+        if not inv_file.exists():
+            return {}
+        data = yaml.safe_load(inv_file.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
 
     def _build_collectors(self) -> tuple[SwitchCollector, list[ArpDhcpCollector]]:
         if settings.is_mock:
             return MockSwitchCollector(self.db), [MockArpDhcpCollector(self.db)]
 
-        import yaml
-
-        inv_file = Path(settings.inventory_path)
-        raw = yaml.safe_load(inv_file.read_text(encoding="utf-8")) if inv_file.exists() else {}
+        raw = self._load_yaml_inventory()
+        self.inventory_raw = raw
         all_switches = (raw.get("core_switches", []) or []) + (raw.get("access_switches", []) or [])
-        switch_inv = {item["switch_id"]: item for item in all_switches}
+        switch_inv: dict[str, dict[str, Any]] = {item["switch_id"]: dict(item) for item in all_switches if item.get("switch_id")}
+
+        # 同時載入資料庫中手動新增的交換器（即使未寫在 YAML 也可被掃描）
+        try:
+            db_sw = self.db.fetch_all(
+                "SELECT switch_id, hostname, mgmt_ip, vendor, model, poe_capable FROM network_devices "
+                "WHERE device_role IN ('core_switch', 'access_switch')"
+            )
+            for row in db_sw:
+                sid = row["switch_id"]
+                if sid not in switch_inv:
+                    switch_inv[sid] = {
+                        "switch_id": sid,
+                        "hostname": row["hostname"],
+                        "mgmt_ip": str(row["mgmt_ip"]),
+                        "vendor": row["vendor"] or "aruba_aoscx",
+                        "model": row["model"] or "Managed Switch",
+                        "poe_capable": bool(row.get("poe_capable", True)),
+                        "ssh_port": 22,
+                    }
+        except Exception:
+            pass
 
         arp_sources: list[ArpDhcpCollector] = []
-        arp_cfg = raw.get("arp_and_dhcp_sources", {})
+        arp_cfg = raw.get("arp_and_dhcp_sources", {}) or {}
         if arp_cfg.get("aruba_8100_core_arp", {}).get("enabled"):
             core_id = arp_cfg["aruba_8100_core_arp"].get("switch_id")
             if core_id in switch_inv:
-                arp_sources.append(Aruba8100CoreArpCollector(switch_inv[core_id]["mgmt_ip"]))
+                arp_sources.append(Aruba8100CoreArpCollector(str(switch_inv[core_id]["mgmt_ip"])))
         if arp_cfg.get("palo_alto_firewall", {}).get("enabled"):
             pa = arp_cfg["palo_alto_firewall"]
             arp_sources.append(PaloAltoArpCollector(host=pa.get("host"), verify_ssl=pa.get("verify_ssl", False)))
@@ -68,6 +102,123 @@ class DiscoveryService:
             wd = arp_cfg["windows_dhcp"]
             arp_sources.append(WindowsDhcpCollector(scopes=wd.get("scopes")))
         return NetmikoSwitchCollector(switch_inv), arp_sources
+
+    def sync_inventory_to_db(self) -> dict[str, Any]:
+        """將 devices_inventory.yaml 內定義的樓層、防火牆、核心/接入交換器、伺服器與 AP 同步寫入資料庫。"""
+        raw = self._load_yaml_inventory()
+        self.inventory_raw = raw
+        if not raw:
+            return {"synced_devices": 0, "synced_floors": 0, "inventory_exists": Path(settings.inventory_path).exists()}
+
+        now = _now_iso()
+        role_sections = [
+            ("firewall", "firewall", 8, 2, False),
+            ("core_switches", "core_switch", 24, 4, False),
+            ("access_switches", "access_switch", 48, 4, True),
+            ("servers", "server", 2, 0, False),
+            ("wireless_aps", "wireless_ap", 1, 0, False),
+        ]
+
+        floors_seen: set[str] = set()
+        synced_devices = 0
+        for sec_key, role, def_ports, def_uplinks, def_poe in role_sections:
+            for item in (raw.get(sec_key) or []):
+                if not isinstance(item, dict) or not item.get("switch_id") or not item.get("mgmt_ip"):
+                    continue
+                floor = (item.get("floor") or "").strip() or None
+                idf_room = (item.get("idf_room") or (f"{floor}-IDF" if floor else "MDF")).strip()
+                rack_count = int(item.get("rack_count") or 1)
+                if floor and floor not in floors_seen:
+                    b_floor = floor.split("-")[0] if "-" in floor else floor
+                    u_code = f"-{floor.split('-')[1]}" if "-" in floor else "-1"
+                    self.db.execute(
+                        """INSERT INTO floorplans (floor, building_floor, unit_code, display_name, rack_count, idf_room, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?)
+                           ON CONFLICT (floor) DO UPDATE SET
+                             rack_count = GREATEST(floorplans.rack_count, EXCLUDED.rack_count),
+                             idf_room = COALESCE(floorplans.idf_room, EXCLUDED.idf_room)"""
+                        if self.db.is_postgres
+                        else """INSERT INTO floorplans (floor, building_floor, unit_code, display_name, rack_count, idf_room, updated_at)
+                                VALUES (?, ?, ?, ?, ?, ?, ?)
+                                ON CONFLICT (floor) DO NOTHING""",
+                        (floor, b_floor, u_code, f"{floor} 辦公區", rack_count, idf_room, now),
+                    )
+                    floors_seen.add(floor)
+
+                parent_dev = item.get("parent_device_id")
+                parent_port = item.get("parent_port")
+                uplink_to = str(item.get("uplink_to") or "").strip()
+                if uplink_to and ":" in uplink_to and not parent_dev:
+                    parent_dev, parent_port = uplink_to.split(":", 1)
+
+                sid = str(item["switch_id"]).strip()
+                hostname = str(item.get("hostname") or f"{sid.lower()}.local").strip()
+                mgmt_ip = str(item["mgmt_ip"]).strip()
+                vendor = str(item.get("vendor") or ("aruba_aoscx" if "switch" in role else role)).strip()
+                model = str(item.get("model") or role).strip()
+                os_ver = str(item.get("os_version") or "").strip() or None
+                port_count = int(item.get("port_count") or def_ports)
+                uplink_count = int(item.get("uplink_ports") or item.get("uplink_count") or def_uplinks)
+                poe_cap = bool(item.get("poe_capable", def_poe))
+                rack_name = str(item.get("rack") or item.get("rack_name") or "Rack-01").strip()
+                rack_unit = str(item.get("rack_unit") or "U1").strip()
+
+                self.db.execute(
+                    """INSERT INTO network_devices (
+                        switch_id, hostname, mgmt_ip, vendor, model, os_version,
+                        port_count, uplink_count, poe_capable, device_role,
+                        floor, idf_room, rack_name, rack_unit,
+                        parent_device_id, parent_port, device_status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'up', ?)
+                    ON CONFLICT (switch_id) DO UPDATE SET
+                        hostname = EXCLUDED.hostname,
+                        mgmt_ip = EXCLUDED.mgmt_ip,
+                        vendor = EXCLUDED.vendor,
+                        model = EXCLUDED.model,
+                        port_count = EXCLUDED.port_count,
+                        uplink_count = EXCLUDED.uplink_count,
+                        poe_capable = EXCLUDED.poe_capable,
+                        device_role = EXCLUDED.device_role,
+                        floor = COALESCE(EXCLUDED.floor, network_devices.floor),
+                        idf_room = COALESCE(EXCLUDED.idf_room, network_devices.idf_room),
+                        rack_name = COALESCE(EXCLUDED.rack_name, network_devices.rack_name),
+                        parent_device_id = COALESCE(EXCLUDED.parent_device_id, network_devices.parent_device_id),
+                        parent_port = COALESCE(EXCLUDED.parent_port, network_devices.parent_port)""",
+                    (
+                        sid, hostname, mgmt_ip, vendor, model, os_ver,
+                        port_count, uplink_count, self._bool_val(poe_cap), role,
+                        floor, idf_room, rack_name, rack_unit,
+                        parent_dev, parent_port, now,
+                    ),
+                )
+                synced_devices += 1
+
+        # 重新建立採集器清單
+        self.switch_collector, self.arp_collectors = self._build_collectors()
+        return {"synced_devices": synced_devices, "synced_floors": len(floors_seen), "inventory_exists": True}
+
+    def get_discovery_status(self) -> dict[str, Any]:
+        inv_path = Path(settings.inventory_path)
+        raw = self._load_yaml_inventory() if inv_path.exists() else {}
+        yaml_devs = sum(
+            len(raw.get(k) or [])
+            for k in ("firewall", "core_switches", "access_switches", "servers", "wireless_aps")
+        )
+        db_devs = self.db.fetch_one("SELECT COUNT(*) AS c FROM network_devices") or {"c": 0}
+        db_sw = self.db.fetch_one(
+            "SELECT COUNT(*) AS c FROM network_devices WHERE device_role IN ('core_switch', 'access_switch')"
+        ) or {"c": 0}
+        return {
+            "discovery_mode": settings.discovery_mode,
+            "inventory_path": str(inv_path),
+            "inventory_exists": inv_path.exists(),
+            "yaml_devices_count": yaml_devs,
+            "db_devices_count": int(db_devs["c"]),
+            "db_switches_count": int(db_sw["c"]),
+            "ssh_username_configured": bool(settings.switch_ssh_username),
+            "ssh_password_configured": bool(settings.switch_ssh_password and settings.switch_ssh_password != "CHANGE_ME"),
+            "arp_collectors_count": len(self.arp_collectors),
+        }
 
     def _bool_val(self, val: bool) -> Any:
         return bool(val) if self.db.is_postgres else (1 if val else 0)
@@ -114,22 +265,28 @@ class DiscoveryService:
         )
 
     def run_full_scan(self, simulate_event: bool = False, operator: str = "scheduler") -> dict[str, Any]:
-        """執行一輪全網自動探索：掃描核心與接入交換器、比對 MAC/IP 異動、偵測非法設備並視策略自動阻斷。"""
+        """執行一輪全網自動探索：正式模式下先同步 YAML 清冊至資料庫，再掃描交換器並寫入最新埠位狀態。"""
         now = _now_iso()
         auto_block = self.db.get_setting("auto_block_rogue", "false").lower() == "true"
         quarantine_vlan = int(self.db.get_setting("quarantine_vlan", "999") or "999")
 
+        synced_count = 0
+        if not settings.is_mock:
+            sync_res = self.sync_inventory_to_db()
+            synced_count = sync_res.get("synced_devices", 0)
+
         switches = self.db.fetch_all(
-            "SELECT switch_id, hostname, vendor, device_role, device_status FROM network_devices "
+            "SELECT switch_id, hostname, mgmt_ip, vendor, device_role, device_status FROM network_devices "
             "WHERE device_role IN ('core_switch', 'access_switch') ORDER BY device_role, switch_id"
         )
 
         arp_map = {}
+        scan_errors: list[str] = []
         for collector in self.arp_collectors:
             try:
                 arp_map.update(collector.collect_arp_table())
-            except Exception:
-                pass
+            except Exception as exc:
+                scan_errors.append(f"ARP/DHCP 擷取失敗 ({collector.__class__.__name__}): {exc}")
 
         seat_rows = self.db.fetch_all(
             """
@@ -150,10 +307,20 @@ class DiscoveryService:
 
         for sw in switches:
             sw_id = sw["switch_id"]
-            if isinstance(self.switch_collector, MockSwitchCollector):
-                ports = self.switch_collector.collect_ports(sw_id, simulate_event=simulate_event)
-            else:
-                ports = self.switch_collector.collect_ports(sw_id)
+            try:
+                if isinstance(self.switch_collector, MockSwitchCollector):
+                    ports = self.switch_collector.collect_ports(sw_id, simulate_event=simulate_event)
+                else:
+                    ports = self.switch_collector.collect_ports(sw_id)
+                if not settings.is_mock:
+                    self.db.execute("UPDATE network_devices SET device_status = 'up' WHERE switch_id = ?", (sw_id,))
+            except Exception as exc:
+                err_msg = f"{sw_id} ({sw.get('mgmt_ip')}): {exc}"
+                scan_errors.append(err_msg)
+                if not settings.is_mock:
+                    self.db.execute("UPDATE network_devices SET device_status = 'down' WHERE switch_id = ?", (sw_id,))
+                self.log_audit("scan_error", operator, sw_id, f"交換器連線/掃描失敗：{err_msg}", "warning")
+                continue
 
             for port in ports:
                 key = (port.switch_id, port.switch_port)
@@ -264,31 +431,39 @@ class DiscoveryService:
 
                 self.db.execute(
                     """
-                    UPDATE active_bindings SET
-                        mac_address = ?,
-                        mac_vendor = COALESCE(?, mac_vendor),
-                        ip_address = ?,
-                        dhcp_hostname = ?,
-                        vlan = ?,
-                        admin_status = ?,
-                        port_status = ?,
-                        speed_mbps = ?,
-                        rx_mbps = ?,
-                        tx_mbps = ?,
-                        utilization_pct = ?,
-                        packet_loss_pct = ?,
-                        crc_errors = ?,
-                        lldp_device_type = ?,
-                        lldp_neighbor = ?,
-                        poe_status = ?,
-                        poe_watts = ?,
-                        quarantined = ?,
-                        anomaly_flag = ?,
-                        anomaly_reason = ?,
-                        last_seen = ?
-                    WHERE switch_id = ? AND switch_port = ?
+                    INSERT INTO active_bindings (
+                        switch_id, switch_port, port_role, mac_address, mac_vendor, ip_address, dhcp_hostname,
+                        vlan, admin_status, port_status, speed_mbps, rx_mbps, tx_mbps, utilization_pct,
+                        packet_loss_pct, crc_errors, lldp_device_type, lldp_neighbor, poe_status, poe_watts,
+                        quarantined, anomaly_flag, anomaly_reason, last_seen
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (switch_id, switch_port) DO UPDATE SET
+                        mac_address = EXCLUDED.mac_address,
+                        mac_vendor = COALESCE(EXCLUDED.mac_vendor, active_bindings.mac_vendor),
+                        ip_address = EXCLUDED.ip_address,
+                        dhcp_hostname = EXCLUDED.dhcp_hostname,
+                        vlan = EXCLUDED.vlan,
+                        admin_status = EXCLUDED.admin_status,
+                        port_status = EXCLUDED.port_status,
+                        speed_mbps = EXCLUDED.speed_mbps,
+                        rx_mbps = EXCLUDED.rx_mbps,
+                        tx_mbps = EXCLUDED.tx_mbps,
+                        utilization_pct = EXCLUDED.utilization_pct,
+                        packet_loss_pct = EXCLUDED.packet_loss_pct,
+                        crc_errors = EXCLUDED.crc_errors,
+                        lldp_device_type = EXCLUDED.lldp_device_type,
+                        lldp_neighbor = EXCLUDED.lldp_neighbor,
+                        poe_status = EXCLUDED.poe_status,
+                        poe_watts = EXCLUDED.poe_watts,
+                        quarantined = EXCLUDED.quarantined,
+                        anomaly_flag = EXCLUDED.anomaly_flag,
+                        anomaly_reason = EXCLUDED.anomaly_reason,
+                        last_seen = EXCLUDED.last_seen
                     """,
                     (
+                        port.switch_id,
+                        port.switch_port,
+                        prev.get("port_role") or ("trunk" if sw["device_role"] == "core_switch" else "access"),
                         mac_norm,
                         port.mac_vendor,
                         ip_addr,
@@ -310,8 +485,6 @@ class DiscoveryService:
                         self._bool_val(anomaly_flag),
                         anomaly_reason,
                         now,
-                        port.switch_id,
-                        port.switch_port,
                     ),
                 )
                 updated_ports += 1
@@ -321,13 +494,20 @@ class DiscoveryService:
         if self.db.get_setting("zabbix_enabled", "true").lower() == "true":
             zbx_summary = self.zabbix.sync_into_database(self.db, now)
 
-        mode_label = "模擬探索模式" if settings.is_mock else "Aruba AOS-CX 正式掃描"
-        summary = (
-            f"[{mode_label}] 掃描完成：更新 {len(switches)} 台交換器共 {updated_ports} 個實體埠，"
-            f"偵測到 {len(anomalies)} 筆非法/異常接入"
-            + (f"（已自動隔離 {auto_blocked_count} 埠）" if auto_blocked_count else "")
-        )
-        self.log_audit("scan", operator, "ALL", summary, "warning" if anomalies else "info")
+        mode_label = "模擬探索模式" if settings.is_mock else "正式內網掃描"
+        if not switches:
+            summary = (
+                f"[{mode_label}] 目前資料庫尚無納管交換器（已同步 YAML {synced_count} 台）。"
+                "請先設定 devices_inventory.yaml 並切換 DISCOVERY_MODE=production，或於介面點選「＋ 新增設備」。"
+            )
+        else:
+            summary = (
+                f"[{mode_label}] 掃描完成：納管 {len(switches)} 台交換器、更新 {updated_ports} 個實體埠，"
+                f"偵測到 {len(anomalies)} 筆異常"
+                + (f"（已自動隔離 {auto_blocked_count} 埠）" if auto_blocked_count else "")
+                + (f"；連線失敗 {len(scan_errors)} 筆（請查看稽核日誌）" if scan_errors else "")
+            )
+        self.log_audit("scan", operator, "ALL", summary, "warning" if (anomalies or scan_errors) else "info")
 
         for item in anomalies:
             send_alert_webhook(
@@ -339,10 +519,12 @@ class DiscoveryService:
 
         return {
             "mode": settings.discovery_mode,
+            "synced_devices": synced_count,
             "scanned_switches": len(switches),
             "updated_ports": updated_ports,
             "anomalies_count": len(anomalies),
             "auto_blocked_count": auto_blocked_count,
+            "errors": scan_errors,
             "anomalies": anomalies,
             "zabbix": zbx_summary,
             "scanned_at": now,
