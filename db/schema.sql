@@ -58,39 +58,6 @@ CREATE TABLE IF NOT EXISTS network_devices (
     created_at          TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 2b. Client 端電腦資產與硬碟健康度表 (client_assets)
-CREATE TABLE IF NOT EXISTS client_assets (
-    asset_id            VARCHAR(40) PRIMARY KEY,
-    hostname            VARCHAR(128) NOT NULL,
-    seat_id             VARCHAR(32) REFERENCES seats(seat_id) ON UPDATE CASCADE ON DELETE SET NULL,
-    floor               VARCHAR(16),
-    emp_name            VARCHAR(64),
-    dept                VARCHAR(64),
-    mac_address         VARCHAR(32),
-    ip_address          VARCHAR(48),
-    manufacturer        VARCHAR(64),
-    model               VARCHAR(128),
-    serial_number       VARCHAR(64),
-    asset_tag           VARCHAR(48),
-    os_name             VARCHAR(96),
-    cpu_model           VARCHAR(128),
-    cpu_cores           INTEGER DEFAULT 8,
-    ram_gb              INTEGER DEFAULT 16,
-    storage_summary     VARCHAR(128),
-    disk_model          VARCHAR(128),
-    disk_type           VARCHAR(32) DEFAULT 'NVMe SSD',
-    disk_health_status  VARCHAR(24) NOT NULL DEFAULT 'healthy', -- healthy / warning / critical / unknown
-    disk_health_pct     INTEGER DEFAULT 100,
-    disk_temp_c         INTEGER DEFAULT 36,
-    disk_bad_sectors    INTEGER DEFAULT 0,
-    disk_power_on_hours INTEGER DEFAULT 0,
-    disk_detail         TEXT,
-    purchase_date       DATE,
-    warranty_expiry     DATE,
-    report_source       VARCHAR(32) DEFAULT 'powershell_gpo',
-    last_reported_at    TIMESTAMPTZ DEFAULT NOW()
-);
-
 -- 3. 配線跳接表 (patch_panels)
 CREATE TABLE IF NOT EXISTS patch_panels (
     jack_id         VARCHAR(32) PRIMARY KEY,
@@ -127,6 +94,39 @@ CREATE TABLE IF NOT EXISTS employees (
     ad_account      VARCHAR(64),
     seat_id         VARCHAR(32) UNIQUE REFERENCES seats(seat_id) ON UPDATE CASCADE ON DELETE SET NULL,
     updated_at      TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 5b. Client 端電腦資產與硬碟健康度表 (client_assets)
+CREATE TABLE IF NOT EXISTS client_assets (
+    asset_id            VARCHAR(40) PRIMARY KEY,
+    hostname            VARCHAR(128) NOT NULL,
+    seat_id             VARCHAR(32) REFERENCES seats(seat_id) ON UPDATE CASCADE ON DELETE SET NULL,
+    floor               VARCHAR(16),
+    emp_name            VARCHAR(64),
+    dept                VARCHAR(64),
+    mac_address         VARCHAR(32),
+    ip_address          VARCHAR(48),
+    manufacturer        VARCHAR(64),
+    model               VARCHAR(128),
+    serial_number       VARCHAR(64),
+    asset_tag           VARCHAR(48),
+    os_name             VARCHAR(96),
+    cpu_model           VARCHAR(128),
+    cpu_cores           INTEGER DEFAULT 8,
+    ram_gb              INTEGER DEFAULT 16,
+    storage_summary     VARCHAR(128),
+    disk_model          VARCHAR(128),
+    disk_type           VARCHAR(32) DEFAULT 'NVMe SSD',
+    disk_health_status  VARCHAR(24) NOT NULL DEFAULT 'healthy', -- healthy / warning / critical / unknown
+    disk_health_pct     INTEGER DEFAULT 100,
+    disk_temp_c         INTEGER DEFAULT 36,
+    disk_bad_sectors    INTEGER DEFAULT 0,
+    disk_power_on_hours INTEGER DEFAULT 0,
+    disk_detail         TEXT,
+    purchase_date       DATE,
+    warranty_expiry     DATE,
+    report_source       VARCHAR(32) DEFAULT 'powershell_gpo',
+    last_reported_at    TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- 6. 動態偵測快取與流量遙測表 (active_bindings)
