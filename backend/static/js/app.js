@@ -1767,13 +1767,28 @@ function renderAssetsView() {
               <td class="mono" style="color:${d.maintenance_status === 'expired' ? 'var(--err)' : d.maintenance_status === 'expiring_soon' ? 'var(--warn)' : 'inherit'};font-weight:${d.maintenance_status !== 'active' ? '700' : '400'};">
                 ${esc(d.maintenance_expiry || '—')}<br/><span>${daysText}</span>
               </td>
-              <td><button class="btn btn-sm" data-edit-infra="${esc(d.switch_id)}">✎ 編輯合約</button></td>
+              <td style="white-space:nowrap;">
+                <button class="btn btn-sm" data-edit-infra="${esc(d.switch_id)}">✎ 編輯合約</button>
+                <button class="btn btn-sm btn-danger" data-del-dev="${esc(d.switch_id)}" title="刪除此設備">🗑️</button>
+              </td>
             </tr>
           `;
         }).join('')}
       </tbody>
     </table>
   `;
+
+  infraWrap.querySelectorAll('[data-del-dev]').forEach(btn => {
+    btn.onclick = async () => {
+      const sid = btn.dataset.delDev;
+      if (!confirm(`確定要刪除納管設備 ${sid} 嗎？`)) return;
+      try {
+        await api(`/api/devices/${encodeURIComponent(sid)}`, { method: 'DELETE' });
+        showToast(`已刪除設備 ${sid}`);
+        await loadAllData();
+      } catch (err) { showToast(`刪除失敗：${err.message}`); }
+    };
+  });
 
   infraWrap.querySelectorAll('[data-edit-infra]').forEach(btn => {
     btn.onclick = () => {

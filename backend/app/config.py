@@ -21,12 +21,18 @@ class Settings:
         str(Path(__file__).resolve().parents[1] / "static" / "uploads"),
     )
 
-    # 交換器 SSH / REST / SNMPv3 憑證
+    # 交換器正式環境採集協定 (auto | snmp | ssh) 與 SSH / SNMP 憑證
+    discovery_protocol: str = os.getenv("DISCOVERY_PROTOCOL", "auto").lower()
     switch_ssh_username: str = os.getenv("SWITCH_SSH_USERNAME", "")
     switch_ssh_password: str = os.getenv("SWITCH_SSH_PASSWORD", "")
     switch_ssh_enable_secret: str = os.getenv("SWITCH_SSH_ENABLE_SECRET", "")
+    snmp_version: str = os.getenv("SNMP_VERSION", "3").lower()
+    snmp_community: str = os.getenv("SNMP_COMMUNITY", "")
     snmp_v3_user: str = os.getenv("SNMP_V3_USER", "")
+    snmp_v3_level: str = os.getenv("SNMP_V3_LEVEL", "authPriv")
+    snmp_v3_auth_protocol: str = os.getenv("SNMP_V3_AUTH_PROTOCOL", "SHA256")
     snmp_v3_auth_key: str = os.getenv("SNMP_V3_AUTH_KEY", "")
+    snmp_v3_priv_protocol: str = os.getenv("SNMP_V3_PRIV_PROTOCOL", "AES256")
     snmp_v3_priv_key: str = os.getenv("SNMP_V3_PRIV_KEY", "")
 
     # 邊界防火牆 ARP XML API

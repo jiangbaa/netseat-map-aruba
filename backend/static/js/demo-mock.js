@@ -488,6 +488,15 @@
       return { status: 'ok', device: dev };
     }
 
+    const devDelMatch = cleanPath.match(/^\/api\/devices\/([^/]+)$/);
+    if (devDelMatch && method === 'DELETE') {
+      const sid = decodeURIComponent(devDelMatch[1]);
+      store.devices = store.devices.filter(d => d.switch_id !== sid);
+      store.bindings = store.bindings.filter(b => b.switch_id !== sid);
+      addLog('device_delete', 'demo-user', sid, `刪除設備 ${sid}`, 'warning');
+      return { status: 'ok', deleted: sid };
+    }
+
     if (cleanPath === '/api/discovery/status' && method === 'GET') {
       return { discovery_mode: 'static-demo', inventory_exists: false, yaml_devices_count: 0, db_devices_count: store.devices.length, db_switches_count: store.devices.filter(d => d.device_role.includes('switch')).length, ssh_username_configured: false, ssh_password_configured: false };
     }

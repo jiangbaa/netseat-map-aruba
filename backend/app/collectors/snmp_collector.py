@@ -1,99 +1,263 @@
-"""正式環境 SNMPv3 輪詢採集器（使用標準 IF-MIB / Q-BRIDGE-MIB / LLDP-MIB / PoE-MIB）。
+"""正式環境 SNMP 輪詢採集器（支援 SNMPv3 SHA256/AES256 與 SNMPv2c）。
 
-適用於跨廠牌網管型交換器、防火牆與無線基地台之低負擔高速輪詢。
+使用標準 IF-MIB / BRIDGE-MIB / Q-BRIDGE-MIB / LLDP-MIB / POWER-ETHERNET-MIB / IP-MIB，
+透過 Net-SNMP (`snmpbulkwalk` / `snmpwalk`) 高速擷取實體埠狀態、MAC Table (FDB)、VLAN、LLDP 鄰居、PoE 與 ARP 表。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+import shutil
+import subprocess
 from typing import Any
 
+from ..config import settings
+from .base import ArpDhcpCollector, ArpLeaseRecord, PortTelemetry, SwitchCollector
+from .netmiko_collector import NetmikoSwitchCollector
 
 STANDARD_OIDS = {
+    "sysName": "1.3.6.1.2.1.1.5.0",
     "ifName": "1.3.6.1.2.1.31.1.1.1.1",
+    "ifAlias": "1.3.6.1.2.1.31.1.1.1.18",
     "ifAdminStatus": "1.3.6.1.2.1.2.2.1.7",
     "ifOperStatus": "1.3.6.1.2.1.2.2.1.8",
     "ifHighSpeed": "1.3.6.1.2.1.31.1.1.1.15",
-    "ifHCInOctets": "1.3.6.1.2.1.31.1.1.1.6",
-    "ifHCOutOctets": "1.3.6.1.2.1.31.1.1.1.10",
-    "ifInErrors": "1.3.6.1.2.1.2.2.1.14",
+    "dot1dBasePortIfIndex": "1.3.6.1.2.1.17.1.4.1.2",
     "dot1qTpFdbPort": "1.3.6.1.2.1.17.7.1.2.2.1.2",
+    "dot1qPvid": "1.3.6.1.2.1.17.7.1.4.5.1.1",
+    "lldpLocPortId": "1.0.8802.1.1.2.1.3.7.1.3",
     "lldpRemSysName": "1.0.8802.1.1.2.1.4.1.1.9",
     "pethPsePortDetectionStatus": "1.3.6.1.2.1.105.1.1.1.6",
+    "ipNetToMediaPhysAddress": "1.3.6.1.2.1.4.22.1.2",
 }
 
-
-@dataclass
-class SnmpV3Config:
-    host: str
-    username: str
-    auth_key: str
-    priv_key: str
-    port: int = 161
+PHYS_PORT_RE = re.compile(r"^(\d+/\d+/\d+|(Gi|Fa|Te|Tw|Eth|Ethernet|ge-|xe-|et-)\S+)$", re.IGNORECASE)
 
 
-class SnmpSwitchPoller:
-    """SNMPv3 非同步輪詢器，搭配 pysnmp v7 執行介面狀態、FDB MAC 表與 LLDP 鄰居探索。"""
+def is_snmp_configured() -> bool:
+    ver = settings.snmp_version
+    if ver in ("2", "2c"):
+        return bool(settings.snmp_community.strip())
+    return bool(
+        settings.snmp_v3_user.strip()
+        and settings.snmp_v3_auth_key.strip()
+        and settings.snmp_v3_auth_key.strip() != "CHANGE_ME"
+    ) or bool(settings.snmp_community.strip())
 
-    def __init__(self, cfg: SnmpV3Config) -> None:
-        self.cfg = cfg
 
-    async def walk_oid(self, oid: str) -> dict[str, str]:
-        from pysnmp.hlapi.v3arch.asyncio import (
-            ContextData,
-            ObjectIdentity,
-            ObjectType,
-            SnmpEngine,
-            UdpTransportTarget,
-            UsmUserData,
-            usmAesCfb128Protocol,
-            usmHMACSHAAuthProtocol,
-            walk_cmd,
-        )
+def _build_snmp_base_args(host: str, dev: dict[str, Any] | None = None) -> list[str]:
+    dev = dev or {}
+    ver = str(dev.get("snmp_version") or settings.snmp_version or "3").lower()
+    use_v2c = ver in ("2", "2c") or (not settings.snmp_v3_user.strip() and bool(settings.snmp_community.strip()))
 
-        auth = UsmUserData(
-            self.cfg.username,
-            self.cfg.auth_key,
-            self.cfg.priv_key,
-            authProtocol=usmHMACSHAAuthProtocol,
-            privProtocol=usmAesCfb128Protocol,
-        )
-        target = await UdpTransportTarget.create((self.cfg.host, self.cfg.port))
-        engine = SnmpEngine()
-        results: dict[str, str] = {}
+    bin_name = "snmpbulkwalk" if shutil.which("snmpbulkwalk") else "snmpwalk"
+    if not shutil.which(bin_name):
+        raise RuntimeError("容器內找不到 snmpbulkwalk / snmpwalk 指令，請重新建置 Docker 映像 (docker compose up -d --build)")
 
-        async for err_ind, err_stat, _, var_binds in walk_cmd(
-            engine,
-            auth,
-            target,
-            ContextData(),
-            ObjectType(ObjectIdentity(oid)),
-            lexicographicMode=False,
-        ):
-            if err_ind or err_stat:
-                break
-            for name, val in var_binds:
-                idx = str(name).replace(oid + ".", "")
-                results[idx] = str(val)
+    # -On: 輸出純數字 OID, -Oq: 僅輸出 OID 與值, -t 3 -r 1: 單次 3 秒重試 1 次
+    cmd = [bin_name, "-On", "-Oq", "-t", "3", "-r", "1"]
+    if use_v2c:
+        community = str(dev.get("snmp_community") or settings.snmp_community or "public")
+        cmd.extend(["-v2c", "-c", community])
+    else:
+        user = str(dev.get("snmp_v3_user") or settings.snmp_v3_user)
+        level = str(dev.get("snmp_v3_level") or settings.snmp_v3_level or "authPriv")
+        auth_proto = str(dev.get("snmp_v3_auth_protocol") or settings.snmp_v3_auth_protocol or "SHA256")
+        auth_key = str(dev.get("snmp_v3_auth_key") or settings.snmp_v3_auth_key)
+        priv_proto = str(dev.get("snmp_v3_priv_protocol") or settings.snmp_v3_priv_protocol or "AES256")
+        priv_key = str(dev.get("snmp_v3_priv_key") or settings.snmp_v3_priv_key)
+        cmd.extend(["-v3", "-u", user, "-l", level])
+        if level.lower() in ("authnopriv", "authpriv"):
+            cmd.extend(["-a", auth_proto, "-A", auth_key])
+        if level.lower() == "authpriv":
+            cmd.extend(["-x", priv_proto, "-X", priv_key])
+
+    port = int(dev.get("snmp_port") or 161)
+    cmd.append(f"{host}:{port}")
+    return cmd
+
+
+def snmp_walk_oid(host: str, oid: str, dev: dict[str, Any] | None = None, required: bool = False) -> dict[str, str]:
+    """執行 snmpbulkwalk 並回傳 {oid_suffix: value}。"""
+    cmd = _build_snmp_base_args(host, dev) + [oid]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip()
+        if required:
+            raise RuntimeError(f"SNMP 查詢失敗 ({host}): {err or f'exit {proc.returncode}'}")
+        return {}
+
+    prefix = f".{oid.lstrip('.')}."
+    exact = f".{oid.lstrip('.')}"
+    out: dict[str, str] = {}
+    for raw_line in proc.stdout.splitlines():
+        line = raw_line.strip()
+        if not line or "No Such" in line or "No more variables" in line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) < 2:
+            continue
+        full_oid, raw_val = parts[0], parts[1].strip()
+        if raw_val.startswith('"') and raw_val.endswith('"'):
+            raw_val = raw_val[1:-1]
+        if full_oid == exact:
+            out["0"] = raw_val
+        elif full_oid.startswith(prefix):
+            out[full_oid[len(prefix) :]] = raw_val
+    return out
+
+
+def _normalize_snmp_mac(raw: str) -> str | None:
+    cleaned = raw.strip().replace("-", ":").replace(" ", ":")
+    parts = [p for p in cleaned.split(":") if p]
+    if len(parts) == 6 and all(re.match(r"^[0-9a-fA-F]{1,2}$", p) for p in parts):
+        return ":".join(p.zfill(2).lower() for p in parts)
+    hex_only = re.sub(r"[^0-9a-fA-F]", "", raw).lower()
+    if len(hex_only) == 12:
+        return ":".join(hex_only[i : i + 2] for i in range(0, 12, 2))
+    return None
+
+
+class SnmpSwitchCollector(SwitchCollector):
+    """透過 SNMPv2c / SNMPv3 輪詢交換器實體埠狀態、MAC FDB、VLAN、LLDP 與 PoE；寫入控制委派給 SSH。"""
+
+    def __init__(self, inventory: dict[str, dict[str, Any]]) -> None:
+        self.inventory = inventory
+        self._ssh_ctrl = NetmikoSwitchCollector(inventory)
+
+    def collect_ports(self, switch_id: str) -> list[PortTelemetry]:
+        dev = self.inventory[switch_id]
+        host = str(dev["mgmt_ip"])
+
+        if_names = snmp_walk_oid(host, STANDARD_OIDS["ifName"], dev, required=True)
+        if not if_names:
+            raise RuntimeError(f"SNMP 連線成功但 {host} 未回傳任何介面 (IF-MIB ifName 為空)")
+
+        admin_map = snmp_walk_oid(host, STANDARD_OIDS["ifAdminStatus"], dev)
+        oper_map = snmp_walk_oid(host, STANDARD_OIDS["ifOperStatus"], dev)
+        speed_map = snmp_walk_oid(host, STANDARD_OIDS["ifHighSpeed"], dev)
+        bridge_to_if = snmp_walk_oid(host, STANDARD_OIDS["dot1dBasePortIfIndex"], dev)
+        fdb_map = snmp_walk_oid(host, STANDARD_OIDS["dot1qTpFdbPort"], dev)
+        pvid_map = snmp_walk_oid(host, STANDARD_OIDS["dot1qPvid"], dev)
+        lldp_loc = snmp_walk_oid(host, STANDARD_OIDS["lldpLocPortId"], dev)
+        lldp_rem = snmp_walk_oid(host, STANDARD_OIDS["lldpRemSysName"], dev)
+        poe_map = snmp_walk_oid(host, STANDARD_OIDS["pethPsePortDetectionStatus"], dev)
+
+        # 建立 bridgePort -> ifIndex 與 ifIndex -> portName 對照
+        if_to_port: dict[str, str] = {}
+        for idx, name in if_names.items():
+            if PHYS_PORT_RE.match(name.strip()):
+                if_to_port[idx] = name.strip()
+
+        # 解析 Q-BRIDGE-MIB FDB: suffix = "<vlan>.<m1>.<m2>.<m3>.<m4>.<m5>.<m6>" -> bridgePort
+        mac_by_if: dict[str, tuple[str, int | None]] = {}
+        for suffix, br_port in fdb_map.items():
+            segs = suffix.split(".")
+            if len(segs) != 7:
+                continue
+            try:
+                vlan_id = int(segs[0])
+                mac_str = ":".join(f"{int(x):02x}" for x in segs[1:7])
+            except ValueError:
+                continue
+            if_idx = bridge_to_if.get(br_port, br_port)
+            if if_idx in if_to_port and if_idx not in mac_by_if:
+                mac_by_if[if_idx] = (mac_str, vlan_id)
+
+        # 預設 PVID（bridgePort -> vlan）
+        pvid_by_if: dict[str, int] = {}
+        for br_port, val in pvid_map.items():
+            if val.isdigit():
+                if_idx = bridge_to_if.get(br_port, br_port)
+                pvid_by_if[if_idx] = int(val)
+
+        # LLDP 鄰居對照（lldpRemSysName suffix = "<timeMark>.<locPortNum>.<remIdx>"）
+        lldp_by_port: dict[str, str] = {}
+        for suffix, rem_name in lldp_rem.items():
+            segs = suffix.split(".")
+            if len(segs) >= 2 and rem_name:
+                loc_num = segs[1]
+                loc_port = lldp_loc.get(loc_num, "")
+                if loc_port:
+                    lldp_by_port[loc_port] = rem_name
+
+        # PoE 狀態（suffix = "<group>.<portNum>" -> 3=delivering, 2=searching）
+        poe_by_portnum: dict[str, str] = {}
+        for suffix, status_val in poe_map.items():
+            segs = suffix.split(".")
+            pnum = segs[-1]
+            if status_val in ("3", "deliveringPower"):
+                poe_by_portnum[pnum] = "delivering"
+            elif status_val in ("2", "searching"):
+                poe_by_portnum[pnum] = "searching"
+
+        results: list[PortTelemetry] = []
+        for if_idx, port_name in if_to_port.items():
+            adm_raw = str(admin_map.get(if_idx, "1")).lower()
+            oper_raw = str(oper_map.get(if_idx, "2")).lower()
+            is_admin_down = adm_raw in ("2", "down")
+            is_oper_up = oper_raw in ("1", "up")
+            port_status = "admin-down" if is_admin_down else ("up" if is_oper_up else "down")
+
+            spd_raw = speed_map.get(if_idx, "0")
+            spd_int = int(spd_raw) if spd_raw.isdigit() else 0
+            if not is_oper_up or spd_int == 0:
+                speed_label = "auto"
+            elif spd_int >= 10000:
+                speed_label = f"{spd_int // 1000}G"
+            else:
+                speed_label = f"{spd_int}M"
+
+            mac_addr, fdb_vlan = mac_by_if.get(if_idx, (None, None))
+            vlan_id = fdb_vlan or pvid_by_if.get(if_idx)
+            neighbor = lldp_by_port.get(port_name)
+            p_tail = port_name.split("/")[-1]
+            poe_status = poe_by_portnum.get(p_tail, "off")
+            dev_type = NetmikoSwitchCollector._classify_lldp(neighbor, poe_status)
+
+            results.append(
+                PortTelemetry(
+                    switch_id=switch_id,
+                    switch_port=port_name,
+                    port_status=port_status,
+                    admin_status="down" if is_admin_down else "up",
+                    vlan=vlan_id,
+                    speed_mbps=speed_label,
+                    mac_address=mac_addr,
+                    lldp_device_type=dev_type,
+                    lldp_neighbor=neighbor,
+                    poe_status=poe_status,
+                    poe_watts=5.0 if poe_status == "delivering" else 0.0,
+                )
+            )
         return results
 
-    async def poll_interface_status(self) -> list[dict[str, Any]]:
-        names = await self.walk_oid(STANDARD_OIDS["ifName"])
-        admin = await self.walk_oid(STANDARD_OIDS["ifAdminStatus"])
-        oper = await self.walk_oid(STANDARD_OIDS["ifOperStatus"])
-        speeds = await self.walk_oid(STANDARD_OIDS["ifHighSpeed"])
+    def bounce_poe(self, switch_id: str, switch_port: str) -> dict[str, Any]:
+        return self._ssh_ctrl.bounce_poe(switch_id, switch_port)
 
-        rows: list[dict[str, Any]] = []
-        for idx, if_name in names.items():
-            if not if_name.startswith("1/1/"):
+    def change_vlan(self, switch_id: str, switch_port: str, vlan: int) -> dict[str, Any]:
+        return self._ssh_ctrl.change_vlan(switch_id, switch_port, vlan)
+
+    def set_port_admin_state(self, switch_id: str, switch_port: str, enabled: bool) -> dict[str, Any]:
+        return self._ssh_ctrl.set_port_admin_state(switch_id, switch_port, enabled)
+
+
+class SnmpArpCollector(ArpDhcpCollector):
+    """透過 SNMP IP-MIB (ipNetToMediaPhysAddress) 從 L3 核心交換器或防火牆抓取全網 MAC <-> IP。"""
+
+    def __init__(self, host: str, dev: dict[str, Any] | None = None) -> None:
+        self.host = host
+        self.dev = dev or {}
+
+    def collect_arp_table(self) -> dict[str, ArpLeaseRecord]:
+        arp_raw = snmp_walk_oid(self.host, STANDARD_OIDS["ipNetToMediaPhysAddress"], self.dev, required=False)
+        records: dict[str, ArpLeaseRecord] = {}
+        for suffix, val in arp_raw.items():
+            segs = suffix.split(".")
+            if len(segs) < 5:
                 continue
-            rows.append(
-                {
-                    "if_index": idx,
-                    "switch_port": if_name,
-                    "admin_status": "up" if admin.get(idx) == "1" else "down",
-                    "port_status": "up" if oper.get(idx) == "1" else "down",
-                    "speed_mbps": f"{speeds.get(idx, '0')}M",
-                }
-            )
-        return rows
+            ip_addr = ".".join(segs[-4:])
+            mac_norm = _normalize_snmp_mac(val)
+            if mac_norm:
+                records[mac_norm] = ArpLeaseRecord(mac_address=mac_norm, ip_address=ip_addr, source="snmp_arp")
+        return records

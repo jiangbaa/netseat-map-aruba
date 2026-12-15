@@ -20,7 +20,13 @@ class ZabbixTelemetryClient:
     """標準 JSON-RPC 監控系統客戶端。"""
 
     def __init__(self, url: str | None = None, api_token: str | None = None) -> None:
-        self.url = url or settings.zabbix_url
+        raw_url = (url or settings.zabbix_url or "").strip()
+        if raw_url:
+            if not raw_url.startswith(("http://", "https://")):
+                raw_url = f"http://{raw_url}"
+            if "api_jsonrpc.php" not in raw_url:
+                raw_url = raw_url.rstrip("/") + "/api_jsonrpc.php"
+        self.url = raw_url
         self.api_token = api_token or settings.zabbix_api_token
 
     def _rpc(self, method: str, params: dict[str, Any]) -> Any:
