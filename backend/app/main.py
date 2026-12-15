@@ -225,6 +225,7 @@ def list_floors() -> list[dict[str, Any]]:
             (fl["floor"],),
         )
         for ap in aps:
+            ap["mgmt_ip"] = str(ap["mgmt_ip"]) if ap.get("mgmt_ip") is not None else None
             ap["pos_x"] = float(ap["pos_x"]) if ap.get("pos_x") is not None else 50.0
             ap["pos_y"] = float(ap["pos_y"]) if ap.get("pos_y") is not None else 50.0
             ap_port = db.fetch_one(
@@ -1010,7 +1011,7 @@ def report_client_inventory(payload: ClientReportRequest) -> dict[str, Any]:
         seat_row = db.fetch_one(
             """SELECT s.seat_id, s.floor, e.name AS emp_name, e.dept
                FROM seats s LEFT JOIN employees e ON e.seat_id = s.seat_id
-               WHERE LOWER(s.expected_mac) = ?""",
+               WHERE LOWER(CAST(s.expected_mac AS TEXT)) = ?""",
             (mac_norm,),
         )
         if seat_row:
