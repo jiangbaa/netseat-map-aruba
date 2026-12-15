@@ -121,3 +121,25 @@ class ClientReportRequest(BaseModel):
     warranty_expiry: Optional[str] = None
     report_source: str = Field(default="powershell_gpo")
 
+
+class DeviceCreateRequest(BaseModel):
+    switch_id: str = Field(..., min_length=2, max_length=40)
+    hostname: Optional[str] = None
+    mgmt_ip: str = Field(..., min_length=7, max_length=45)
+    vendor: str = Field(default="aruba_aoscx", max_length=64)
+    model: str = Field(default="Managed Switch", max_length=140)
+    device_role: str = Field(default="access_switch", description="firewall | core_switch | access_switch | wireless_ap | server")
+    floor: Optional[str] = None
+    idf_room: Optional[str] = None
+    rack_name: Optional[str] = "Rack-01"
+    rack_unit: Optional[str] = "U1"
+    port_count: int = Field(default=48, ge=1, le=128)
+    uplink_count: int = Field(default=4, ge=0, le=32)
+    poe_capable: bool = True
+    parent_device_id: Optional[str] = None
+    parent_port: Optional[str] = None
+    serial_number: Optional[str] = None
+    purchase_date: Optional[str] = None
+    maintenance_expiry: Optional[str] = None
+
+

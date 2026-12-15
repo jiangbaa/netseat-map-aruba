@@ -128,6 +128,7 @@
               <span><span class="dot dot-ok"></span> 正常</span>
               <span><span class="dot dot-warn"></span> 高負載/降級</span>
               <span><span class="dot dot-err"></span> 斷線/RCA 受影響</span>
+              <button id="btnOpenAddDeviceTopo" class="btn btn-sm btn-primary">＋ 新增設備</button>
               <button id="btnRefreshTopo" class="btn btn-sm">⟳ 更新拓撲</button>
             </div>
           </div>
@@ -256,6 +257,7 @@
               <option value="expiring_soon">即將到期 (≤60天)</option>
               <option value="active">合約有效 (Active)</option>
             </select>
+            <button id="btnOpenAddDeviceAsset" class="btn btn-sm btn-primary">＋ 新增設備</button>
             <button id="btnNotifyContracts" class="btn btn-sm btn-warn">🔔 發送合約到期通知</button>
             <button id="btnExportInfraCsv" class="btn btn-sm">⬇ 匯出資產合約 CSV</button>
           </div>
@@ -371,6 +373,64 @@
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
           <button id="btnCancelAddSeat" class="btn">取消</button>
           <button id="btnConfirmAddSeat" class="btn btn-primary">建立座位節點</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新增網路設備 / 伺服器 Modal -->
+  <div id="addDeviceModal" class="modal-backdrop">
+    <div class="modal-card" style="max-width:520px;">
+      <div class="card-header">
+        <h3 class="card-title">新增納管網路設備 / 伺服器</h3>
+        <button id="btnCloseAddDevModal" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="form-row"><label>設備 ID（必填）</label><input id="newDevId" type="text" placeholder="例如: SW-CORE-01" /></div>
+          <div class="form-row"><label>管理 IP（必填）</label><input id="newDevIp" type="text" placeholder="例如: 10.0.254.1" /></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="form-row">
+            <label>設備角色</label>
+            <select id="newDevRole">
+              <option value="core_switch">核心交換器 (Core Switch)</option>
+              <option value="access_switch" selected>接入交換器 (Access Switch)</option>
+              <option value="firewall">邊界防火牆 (Firewall)</option>
+              <option value="server">伺服器 (Server)</option>
+              <option value="wireless_ap">無線基地台 (Wireless AP)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label>採集驅動 / 廠牌</label>
+            <select id="newDevVendor">
+              <option value="aruba_aoscx">Aruba AOS-CX (SSH / REST)</option>
+              <option value="cisco_ios">Cisco IOS / IOS-XE (SSH)</option>
+              <option value="palo_alto">Firewall (API)</option>
+              <option value="server">Server / Host</option>
+              <option value="wireless_ap">Wireless AP</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="form-row"><label>設備型號</label><input id="newDevModel" type="text" placeholder="例如: Core Switch 24P 10G" /></div>
+          <div class="form-row"><label>實體埠數</label><input id="newDevPorts" type="number" value="48" min="1" max="128" /></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="form-row"><label>所屬樓層 / 區域</label><input id="newDevFloor" type="text" placeholder="例如: Area-A" /></div>
+          <div class="form-row"><label>機房 / 機櫃位置</label><input id="newDevIdf" type="text" placeholder="例如: MDF-Room" /></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="form-row"><label>上層連接設備 ID（選填）</label><input id="newDevParent" type="text" placeholder="例如: SW-CORE-01" /></div>
+          <div class="form-row"><label>序號 S/N（選填）</label><input id="newDevSn" type="text" placeholder="設備序號" /></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="form-row"><label>購買日期（選填）</label><input id="newDevPurchase" type="date" /></div>
+          <div class="form-row"><label>維護合約到期日（選填）</label><input id="newDevMaintExp" type="date" /></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+          <button id="btnCancelAddDev" class="btn">取消</button>
+          <button id="btnConfirmAddDev" class="btn btn-primary">儲存並加入納管</button>
         </div>
       </div>
     </div>

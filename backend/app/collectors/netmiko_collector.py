@@ -33,13 +33,17 @@ class NetmikoSwitchCollector(SwitchCollector):
         from netmiko import ConnectHandler  # 延遲載入，Mock 模式不強依賴
 
         dev = self.inventory[switch_id]
+        raw_vendor = str(dev.get("vendor") or "aruba_aoscx").lower()
+        device_type = "cisco_ios" if "cisco" in raw_vendor else "aruba_aoscx"
         return ConnectHandler(
-            device_type=dev["vendor"],  # aruba_aoscx / cisco_ios
-            host=dev["mgmt_ip"],
+            device_type=device_type,
+            host=str(dev["mgmt_ip"]),
             port=int(dev.get("ssh_port", 22)),
             username=settings.switch_ssh_username,
             password=settings.switch_ssh_password,
             secret=settings.switch_ssh_enable_secret or settings.switch_ssh_password,
+            conn_timeout=10,
+            auth_timeout=10,
             fast_cli=True,
         )
 

@@ -1682,6 +1682,40 @@ function initEvents() {
   const guideModal = document.getElementById('diskGuideModal');
   document.getElementById('btnOpenDiskGuide').onclick = () => guideModal.classList.add('show');
   document.getElementById('btnCloseDiskGuide').onclick = () => guideModal.classList.remove('show');
+
+  const addDevModal = document.getElementById('addDeviceModal');
+  const openAddDev = () => addDevModal.classList.add('show');
+  document.getElementById('btnOpenAddDeviceTopo').onclick = openAddDev;
+  document.getElementById('btnOpenAddDeviceAsset').onclick = openAddDev;
+  document.getElementById('btnCloseAddDevModal').onclick = () => addDevModal.classList.remove('show');
+  document.getElementById('btnCancelAddDev').onclick = () => addDevModal.classList.remove('show');
+  document.getElementById('btnConfirmAddDev').onclick = async () => {
+    const sid = document.getElementById('newDevId').value.trim();
+    const ip = document.getElementById('newDevIp').value.trim();
+    if (!sid || !ip) { showToast('請填寫設備 ID 與管理 IP'); return; }
+    try {
+      await api('/api/devices', {
+        method: 'POST',
+        body: JSON.stringify({
+          switch_id: sid,
+          mgmt_ip: ip,
+          device_role: document.getElementById('newDevRole').value,
+          vendor: document.getElementById('newDevVendor').value,
+          model: document.getElementById('newDevModel').value.trim() || 'Managed Switch',
+          floor: document.getElementById('newDevFloor').value.trim() || null,
+          idf_room: document.getElementById('newDevIdf').value.trim() || null,
+          parent_device_id: document.getElementById('newDevParent').value.trim() || null,
+          port_count: Number(document.getElementById('newDevPorts').value) || 48,
+          serial_number: document.getElementById('newDevSn').value.trim() || null,
+          purchase_date: document.getElementById('newDevPurchase').value || null,
+          maintenance_expiry: document.getElementById('newDevMaintExp').value || null,
+        }),
+      });
+      addDevModal.classList.remove('show');
+      showToast(`已新增納管設備 ${sid} (${ip})，可按右上角「立即探索掃描」抓取埠位`);
+      await loadAllData();
+    } catch (err) { showToast(`新增設備失敗：${err.message}`); }
+  };
 }
 
 /* ============================================================================

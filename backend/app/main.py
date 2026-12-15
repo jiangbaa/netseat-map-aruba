@@ -21,6 +21,7 @@ from .config import settings
 from .database import db
 from .models import (
     ClientReportRequest,
+    DeviceCreateRequest,
     DeviceStatusSimRequest,
     InfraAssetUpdateRequest,
     PoeBounceRequest,
@@ -676,9 +677,96 @@ def trigger_discovery_scan(payload: TriggerScanRequest) -> dict[str, Any]:
     return discovery_service.run_full_scan(simulate_event=payload.simulate_event, operator=payload.operator)
 
 
+@app.get("/api/discovery/status")
+def get_discovery_status() -> dict[str, Any]:
+    """回傳目前探索模式、devices_inventory.yaml 載入狀態與 SSH/資料庫就緒診斷資訊。"""
+    assert discovery_service is not None
+    return discovery_service.get_discovery_status()
+
+
+@app.post("/api/discovery/sync-inventory")
+def sync_discovery_inventory() -> dict[str, Any]:
+    """手動將 devices_inventory.yaml 同步寫入資料庫，不需重啟容器。"""
+    assert discovery_service is not None
+    res = discovery_service.sync_inventory_to_db()
+    discovery_service.log_audit(
+        "inventory_sync",
+        "it-admin",
+        "YAML",
+        f"從 devices_inventory.yaml 同步 {res['synced_devices']} 台設備與 {res['synced_floors']} 個樓層",
+        "info",
+    )
+    return {"status": "ok", **res}
+
+
 # =============================================================================
 # 5. 設備清冊、交換器面板、資安中心、流量預警與歷史稽核 API
 # =============================================================================
+
+@app.post("/api/devices")
+def create_network_device(payload: DeviceCreateRequest) -> dict[str, Any]:
+    """透過 Web 介面或 API 新增防火牆、核心/接入交換器、伺服器或無線 AP。"""
+    now = _now_iso()
+    role = payload.device_role.strip().lower()
+    if role not in ("firewall", "core_switch", "access_switch", "wireless_ap", "server"):
+        raise HTTPException(status_code=400, detail=f"不支援的設備角色: {role}")
+
+    fl = (payload.floor or "").strip() or None
+    if fl:
+        b_floor = fl.split("-")[0] if "-" in fl else fl
+        u_code = f"-{fl.split('-')[1]}" if "-" in fl else "-1"
+        db.execute(
+            "INSERT INTO floorplans (floor, building_floor, unit_code, display_name, idf_room, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (floor) DO NOTHING",
+            (fl, b_floor, u_code, f"{fl} 辦公區", payload.idf_room or f"{fl}-IDF", now),
+        )
+
+    sid = payload.switch_id.strip()
+    hostname = (payload.hostname or f"{sid.lower()}.local").strip()
+    db.execute(
+        """INSERT INTO network_devices (
+            switch_id, hostname, mgmt_ip, vendor, model, port_count, uplink_count,
+            poe_capable, device_role, floor, idf_room, rack_name, rack_unit,
+            parent_device_id, parent_port, serial_number, purchase_date, maintenance_expiry,
+            device_status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'up', ?)
+        ON CONFLICT (switch_id) DO UPDATE SET
+            hostname = EXCLUDED.hostname,
+            mgmt_ip = EXCLUDED.mgmt_ip,
+            vendor = EXCLUDED.vendor,
+            model = EXCLUDED.model,
+            port_count = EXCLUDED.port_count,
+            uplink_count = EXCLUDED.uplink_count,
+            poe_capable = EXCLUDED.poe_capable,
+            device_role = EXCLUDED.device_role,
+            floor = COALESCE(EXCLUDED.floor, network_devices.floor),
+            idf_room = COALESCE(EXCLUDED.idf_room, network_devices.idf_room),
+            rack_name = COALESCE(EXCLUDED.rack_name, network_devices.rack_name),
+            rack_unit = COALESCE(EXCLUDED.rack_unit, network_devices.rack_unit),
+            parent_device_id = COALESCE(EXCLUDED.parent_device_id, network_devices.parent_device_id),
+            parent_port = COALESCE(EXCLUDED.parent_port, network_devices.parent_port),
+            serial_number = COALESCE(EXCLUDED.serial_number, network_devices.serial_number),
+            purchase_date = COALESCE(EXCLUDED.purchase_date, network_devices.purchase_date),
+            maintenance_expiry = COALESCE(EXCLUDED.maintenance_expiry, network_devices.maintenance_expiry)""",
+        (
+            sid, hostname, payload.mgmt_ip.strip(), payload.vendor.strip(), payload.model.strip(),
+            payload.port_count, payload.uplink_count,
+            True if (db.is_postgres and payload.poe_capable) else (False if db.is_postgres else (1 if payload.poe_capable else 0)),
+            role, fl, (payload.idf_room or "").strip() or None,
+            (payload.rack_name or "Rack-01").strip(), (payload.rack_unit or "U1").strip(),
+            (payload.parent_device_id or "").strip() or None, (payload.parent_port or "").strip() or None,
+            (payload.serial_number or "").strip() or None, payload.purchase_date or None, payload.maintenance_expiry or None,
+            now,
+        ),
+    )
+    assert discovery_service is not None
+    discovery_service.switch_collector, discovery_service.arp_collectors = discovery_service._build_collectors()
+    discovery_service.log_audit("device_create", "it-admin", sid, f"新增納管設備 {sid} ({role} / {payload.mgmt_ip})", "info")
+    row = db.fetch_one("SELECT * FROM network_devices WHERE switch_id = ?", (sid,))
+    assert row is not None
+    row["mgmt_ip"] = str(row["mgmt_ip"])
+    return {"status": "ok", "device": row}
+
 
 @app.get("/api/devices")
 def list_network_devices() -> list[dict[str, Any]]:
