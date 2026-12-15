@@ -15,6 +15,7 @@ from ..collectors.base import ArpDhcpCollector, SwitchCollector
 from ..collectors.dhcp_firewall_collector import PaloAltoArpCollector, WindowsDhcpCollector
 from ..collectors.mock_collector import MockArpDhcpCollector, MockSwitchCollector
 from ..collectors.netmiko_collector import NetmikoSwitchCollector
+from ..collectors.snmp_collector import SnmpArpCollector, SnmpSwitchCollector, is_snmp_configured
 from ..collectors.zabbix_collector import ZabbixTelemetryClient
 from ..config import settings
 from ..database import Database
@@ -37,16 +38,17 @@ def _now_iso() -> str:
 
 
 class DiscoveryService:
-    """根據 DISCOVERY_MODE 自動切換 Mock 模擬或正式內網採集器。"""
+    """根據 DISCOVERY_MODE 與 DISCOVERY_PROTOCOL 自動切換 Mock、SNMP (v2c/v3) 或 SSH 正式採集器。"""
 
     def __init__(self, db: Database) -> None:
         self.db = db
         self.inventory_raw: dict[str, Any] = {}
+        self.active_protocol: str = "mock"
         self.switch_collector, self.arp_collectors = self._build_collectors()
         self.zabbix = ZabbixTelemetryClient()
         if not settings.is_mock:
             try:
-                self.sync_inventory_to_db()
+                self.sync_inventory_to_db(force=False)
             except Exception:
                 pass
 
@@ -59,56 +61,107 @@ class DiscoveryService:
         data = yaml.safe_load(inv_file.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
 
+    @staticmethod
+    def _is_example_inventory(raw: dict[str, Any]) -> bool:
+        """判斷掛載的 YAML 是否仍為未修改的範例範本（所有裝置皆為 *.example.local）。"""
+        hosts: list[str] = []
+        for sec in ("firewall", "core_switches", "access_switches", "servers", "wireless_aps"):
+            for item in (raw.get(sec) or []):
+                if isinstance(item, dict) and item.get("hostname"):
+                    hosts.append(str(item["hostname"]).lower())
+        return bool(hosts) and all(h.endswith(".example.local") for h in hosts)
+
+    def _should_use_snmp(self) -> bool:
+        if settings.discovery_protocol == "snmp":
+            return True
+        if settings.discovery_protocol == "ssh":
+            return False
+        return is_snmp_configured()
+
     def _build_collectors(self) -> tuple[SwitchCollector, list[ArpDhcpCollector]]:
         if settings.is_mock:
+            self.active_protocol = "mock"
             return MockSwitchCollector(self.db), [MockArpDhcpCollector(self.db)]
 
         raw = self._load_yaml_inventory()
         self.inventory_raw = raw
-        all_switches = (raw.get("core_switches", []) or []) + (raw.get("access_switches", []) or [])
-        switch_inv: dict[str, dict[str, Any]] = {item["switch_id"]: dict(item) for item in all_switches if item.get("switch_id")}
+        is_example = self._is_example_inventory(raw)
 
-        # 同時載入資料庫中手動新增的交換器（即使未寫在 YAML 也可被掃描）
+        # 若 YAML 仍為未修改的範例檔，避免把 10.0.254.* 範例設備塞入採集清單
+        switch_inv: dict[str, dict[str, Any]] = {}
+        if not is_example:
+            all_switches = (raw.get("core_switches", []) or []) + (raw.get("access_switches", []) or [])
+            switch_inv = {item["switch_id"]: dict(item) for item in all_switches if item.get("switch_id")}
+
+        # 同時載入資料庫中所有納管交換器（含透過網頁「＋ 新增設備」加入的設備）
+        db_core_ips: list[tuple[str, dict[str, Any]]] = []
         try:
             db_sw = self.db.fetch_all(
-                "SELECT switch_id, hostname, mgmt_ip, vendor, model, poe_capable FROM network_devices "
-                "WHERE device_role IN ('core_switch', 'access_switch')"
+                "SELECT switch_id, hostname, mgmt_ip, vendor, model, poe_capable, device_role FROM network_devices "
+                "WHERE device_role IN ('core_switch', 'access_switch', 'firewall')"
             )
             for row in db_sw:
                 sid = row["switch_id"]
-                if sid not in switch_inv:
-                    switch_inv[sid] = {
-                        "switch_id": sid,
-                        "hostname": row["hostname"],
-                        "mgmt_ip": str(row["mgmt_ip"]),
-                        "vendor": row["vendor"] or "aruba_aoscx",
-                        "model": row["model"] or "Managed Switch",
-                        "poe_capable": bool(row.get("poe_capable", True)),
-                        "ssh_port": 22,
-                    }
+                info = {
+                    "switch_id": sid,
+                    "hostname": row["hostname"],
+                    "mgmt_ip": str(row["mgmt_ip"]),
+                    "vendor": row["vendor"] or "aruba_aoscx",
+                    "model": row["model"] or "Managed Switch",
+                    "poe_capable": bool(row.get("poe_capable", True)),
+                    "ssh_port": 22,
+                }
+                if row["device_role"] in ("core_switch", "access_switch") and sid not in switch_inv:
+                    switch_inv[sid] = info
+                if row["device_role"] in ("core_switch", "firewall"):
+                    db_core_ips.append((str(row["mgmt_ip"]), info))
         except Exception:
             pass
 
-        arp_sources: list[ArpDhcpCollector] = []
-        arp_cfg = raw.get("arp_and_dhcp_sources", {}) or {}
-        if arp_cfg.get("aruba_8100_core_arp", {}).get("enabled"):
-            core_id = arp_cfg["aruba_8100_core_arp"].get("switch_id")
-            if core_id in switch_inv:
-                arp_sources.append(Aruba8100CoreArpCollector(str(switch_inv[core_id]["mgmt_ip"])))
-        if arp_cfg.get("palo_alto_firewall", {}).get("enabled"):
-            pa = arp_cfg["palo_alto_firewall"]
-            arp_sources.append(PaloAltoArpCollector(host=pa.get("host"), verify_ssl=pa.get("verify_ssl", False)))
-        if arp_cfg.get("windows_dhcp", {}).get("enabled"):
-            wd = arp_cfg["windows_dhcp"]
-            arp_sources.append(WindowsDhcpCollector(scopes=wd.get("scopes")))
-        return NetmikoSwitchCollector(switch_inv), arp_sources
+        use_snmp = self._should_use_snmp()
+        self.active_protocol = "snmp" if use_snmp else "ssh"
 
-    def sync_inventory_to_db(self) -> dict[str, Any]:
+        arp_sources: list[ArpDhcpCollector] = []
+        if use_snmp:
+            seen_arp_hosts: set[str] = set()
+            for ip, dev_info in db_core_ips:
+                if ip not in seen_arp_hosts:
+                    arp_sources.append(SnmpArpCollector(ip, dev_info))
+                    seen_arp_hosts.add(ip)
+            # 若尚未定義核心交換器，對接入交換器也可嘗試 SNMP ARP（不報錯）
+            if not seen_arp_hosts:
+                for dev_info in switch_inv.values():
+                    ip = str(dev_info["mgmt_ip"])
+                    if ip not in seen_arp_hosts:
+                        arp_sources.append(SnmpArpCollector(ip, dev_info))
+                        seen_arp_hosts.add(ip)
+        elif not is_example:
+            arp_cfg = raw.get("arp_and_dhcp_sources", {}) or {}
+            if arp_cfg.get("aruba_8100_core_arp", {}).get("enabled"):
+                core_id = arp_cfg["aruba_8100_core_arp"].get("switch_id")
+                if core_id in switch_inv:
+                    arp_sources.append(Aruba8100CoreArpCollector(str(switch_inv[core_id]["mgmt_ip"])))
+            if arp_cfg.get("palo_alto_firewall", {}).get("enabled"):
+                pa = arp_cfg["palo_alto_firewall"]
+                arp_sources.append(PaloAltoArpCollector(host=pa.get("host"), verify_ssl=pa.get("verify_ssl", False)))
+            if arp_cfg.get("windows_dhcp", {}).get("enabled"):
+                wd = arp_cfg["windows_dhcp"]
+                arp_sources.append(WindowsDhcpCollector(scopes=wd.get("scopes")))
+
+        collector: SwitchCollector = SnmpSwitchCollector(switch_inv) if use_snmp else NetmikoSwitchCollector(switch_inv)
+        return collector, arp_sources
+
+    def sync_inventory_to_db(self, force: bool = False) -> dict[str, Any]:
         """將 devices_inventory.yaml 內定義的樓層、防火牆、核心/接入交換器、伺服器與 AP 同步寫入資料庫。"""
         raw = self._load_yaml_inventory()
         self.inventory_raw = raw
         if not raw:
-            return {"synced_devices": 0, "synced_floors": 0, "inventory_exists": Path(settings.inventory_path).exists()}
+            return {"synced_devices": 0, "synced_floors": 0, "inventory_exists": Path(settings.inventory_path).exists(), "skipped_example": False}
+
+        if not force and self._is_example_inventory(raw):
+            # 避免清空資料後又把未修改的 devices_inventory.example.yaml (10.0.254.*) 自動塞回資料庫
+            self.switch_collector, self.arp_collectors = self._build_collectors()
+            return {"synced_devices": 0, "synced_floors": 0, "inventory_exists": True, "skipped_example": True}
 
         now = _now_iso()
         role_sections = [
@@ -195,7 +248,7 @@ class DiscoveryService:
 
         # 重新建立採集器清單
         self.switch_collector, self.arp_collectors = self._build_collectors()
-        return {"synced_devices": synced_devices, "synced_floors": len(floors_seen), "inventory_exists": True}
+        return {"synced_devices": synced_devices, "synced_floors": len(floors_seen), "inventory_exists": True, "skipped_example": False}
 
     def get_discovery_status(self) -> dict[str, Any]:
         inv_path = Path(settings.inventory_path)
@@ -210,8 +263,15 @@ class DiscoveryService:
         ) or {"c": 0}
         return {
             "discovery_mode": settings.discovery_mode,
+            "discovery_protocol": settings.discovery_protocol,
+            "active_protocol": self.active_protocol,
+            "snmp_configured": is_snmp_configured(),
+            "snmp_version": settings.snmp_version,
+            "snmp_auth_protocol": settings.snmp_v3_auth_protocol if settings.snmp_version == "3" else None,
+            "snmp_priv_protocol": settings.snmp_v3_priv_protocol if settings.snmp_version == "3" else None,
             "inventory_path": str(inv_path),
             "inventory_exists": inv_path.exists(),
+            "yaml_is_example": self._is_example_inventory(raw),
             "yaml_devices_count": yaml_devs,
             "db_devices_count": int(db_devs["c"]),
             "db_switches_count": int(db_sw["c"]),
@@ -494,7 +554,7 @@ class DiscoveryService:
         if self.db.get_setting("zabbix_enabled", "true").lower() == "true":
             zbx_summary = self.zabbix.sync_into_database(self.db, now)
 
-        mode_label = "模擬探索模式" if settings.is_mock else "正式內網掃描"
+        mode_label = "模擬探索模式" if settings.is_mock else f"正式 {self.active_protocol.upper()} 掃描"
         if not switches:
             summary = (
                 f"[{mode_label}] 目前資料庫尚無納管交換器（已同步 YAML {synced_count} 台）。"

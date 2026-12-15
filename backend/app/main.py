@@ -688,7 +688,7 @@ def get_discovery_status() -> dict[str, Any]:
 def sync_discovery_inventory() -> dict[str, Any]:
     """手動將 devices_inventory.yaml 同步寫入資料庫，不需重啟容器。"""
     assert discovery_service is not None
-    res = discovery_service.sync_inventory_to_db()
+    res = discovery_service.sync_inventory_to_db(force=True)
     discovery_service.log_audit(
         "inventory_sync",
         "it-admin",
@@ -702,6 +702,21 @@ def sync_discovery_inventory() -> dict[str, Any]:
 # =============================================================================
 # 5. 設備清冊、交換器面板、資安中心、流量預警與歷史稽核 API
 # =============================================================================
+
+@app.delete("/api/devices/{switch_id}")
+def delete_network_device(switch_id: str) -> dict[str, Any]:
+    """刪除不再使用的網路設備或範例設備（同時清除關聯埠位快取）。"""
+    existing = db.fetch_one("SELECT switch_id FROM network_devices WHERE switch_id = ?", (switch_id,))
+    if not existing:
+        raise HTTPException(status_code=404, detail=f"找不到設備 {switch_id}")
+    db.execute("DELETE FROM active_bindings WHERE switch_id = ?", (switch_id,))
+    db.execute("DELETE FROM patch_panels WHERE switch_id = ?", (switch_id,))
+    db.execute("DELETE FROM network_devices WHERE switch_id = ?", (switch_id,))
+    assert discovery_service is not None
+    discovery_service.switch_collector, discovery_service.arp_collectors = discovery_service._build_collectors()
+    discovery_service.log_audit("device_delete", "it-admin", switch_id, f"刪除納管設備 {switch_id}", "warning")
+    return {"status": "ok", "deleted": switch_id}
+
 
 @app.post("/api/devices")
 def create_network_device(payload: DeviceCreateRequest) -> dict[str, Any]:
