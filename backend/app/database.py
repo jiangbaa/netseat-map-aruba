@@ -198,8 +198,15 @@ class Database:
     """輕量級資料庫封裝，同時支援 SQLite (本地模板) 與 PostgreSQL (Docker / 正式機)。"""
 
     def __init__(self, database_url: str) -> None:
+        import os
+
+        self.pg_host = os.getenv("POSTGRES_HOST", "").strip()
+        self.pg_port = int(os.getenv("POSTGRES_PORT_INTERNAL", "5432") or "5432")
+        self.pg_db = os.getenv("POSTGRES_DB", "netseat_db").strip()
+        self.pg_user = os.getenv("POSTGRES_USER", "netseat").strip()
+        self.pg_password = os.getenv("POSTGRES_PASSWORD", "")
         self.database_url = database_url
-        self.is_postgres = database_url.startswith("postgresql://") or database_url.startswith("postgres://")
+        self.is_postgres = bool(self.pg_host) or database_url.startswith("postgresql://") or database_url.startswith("postgres://")
         self.sqlite_path: str | None = None
         if not self.is_postgres:
             raw = database_url.replace("sqlite:///", "", 1)
@@ -214,7 +221,17 @@ class Database:
             import psycopg
             from psycopg.rows import dict_row
 
-            conn = psycopg.connect(self.database_url, row_factory=dict_row)
+            if self.pg_host:
+                conn = psycopg.connect(
+                    host=self.pg_host,
+                    port=self.pg_port,
+                    dbname=self.pg_db,
+                    user=self.pg_user,
+                    password=self.pg_password,
+                    row_factory=dict_row,
+                )
+            else:
+                conn = psycopg.connect(self.database_url, row_factory=dict_row)
             try:
                 yield conn
                 conn.commit()

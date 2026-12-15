@@ -82,11 +82,13 @@ async function api(path, opts = {}) {
       }
       let detail = `HTTP ${res.status}`;
       try { const j = await res.json(); detail = j.detail || detail; } catch {}
-      throw new Error(detail);
+      const httpErr = new Error(detail);
+      httpErr.isHttpError = true;
+      throw httpErr;
     }
     return res.json();
   } catch (err) {
-    if (path === '/api/health' && window.NetSeatStaticMock) {
+    if (!err.isHttpError && path === '/api/health' && window.NetSeatStaticMock && window.NetSeatStaticMock.isStaticHost()) {
       useStaticMock = true;
       return window.NetSeatStaticMock.handle(path, opts);
     }
