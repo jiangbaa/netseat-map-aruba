@@ -31,7 +31,11 @@ services:
     environment:
       DISCOVERY_MODE: ${DISCOVERY_MODE:-mock}
       SCAN_INTERVAL_SECONDS: ${SCAN_INTERVAL_SECONDS:-300}
-      DATABASE_URL: postgresql://netseat:${POSTGRES_PASSWORD:-netseat_secret}@postgres:5432/netseat_db
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: netseat_db
+      POSTGRES_USER: netseat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-netseat_secret}
+      DATABASE_URL: postgresql://netseat:placeholder@postgres:5432/netseat_db
       DEVICES_INVENTORY_PATH: /app/devices_inventory.yaml
       FLOORPLAN_UPLOAD_DIR: /app/static/uploads
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
