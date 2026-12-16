@@ -1,0 +1,8 @@
+targets.json
+targets.csv
+reports/
+history/
+build/
+dist/
+*.spec
+__pycache__/

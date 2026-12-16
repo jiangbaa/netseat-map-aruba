@@ -1,0 +1,196 @@
+{
+  "devices": [
+    {
+      "id": "dc-01",
+      "name": "AD-DC01 (主網域控制站)",
+      "host": "10.10.1.10",
+      "group": "核心基礎服務",
+      "role": "ad_dc",
+      "ping_enabled": true,
+      "ping_count": 4,
+      "ping_warn_ms": 50,
+      "loss_warn_pct": 1,
+      "notes": "Primary AD / DNS Server",
+      "services": [
+        {
+          "type": "ad",
+          "name": "Active Directory",
+          "params": {
+            "ports": [389, 636, 88, 445],
+            "ssl_warn_days": 30
+          }
+        },
+        {
+          "type": "dns",
+          "name": "內部 DNS (corp.local)",
+          "port": 53,
+          "params": {
+            "query": "corp.local",
+            "record_type": "A"
+          }
+        }
+      ]
+    },
+    {
+      "id": "dhcp-01",
+      "name": "DHCP-SRV01 (企業 DHCP)",
+      "host": "10.10.1.20",
+      "group": "核心基礎服務",
+      "role": "dhcp",
+      "ping_enabled": true,
+      "ping_count": 4,
+      "ping_warn_ms": 50,
+      "notes": "Windows DHCP Server (可依需求改用 mode=discover 測試真實租約)",
+      "services": [
+        {
+          "type": "dhcp",
+          "name": "DHCP Service",
+          "port": 67,
+          "params": {
+            "mode": "auto",
+            "aux_ports": [135, 445]
+          }
+        },
+        {
+          "type": "tcp",
+          "name": "WinRM 管理埠",
+          "port": 5985
+        }
+      ]
+    },
+    {
+      "id": "web-portal",
+      "name": "WEB-PORTAL (企業入口網站)",
+      "host": "10.10.2.30",
+      "group": "應用與網頁服務",
+      "role": "web",
+      "ping_enabled": true,
+      "ping_count": 4,
+      "ping_warn_ms": 80,
+      "notes": "HTTPS 憑證到期監控 + 關鍵字健康檢查",
+      "services": [
+        {
+          "type": "web",
+          "name": "Portal HTTPS",
+          "port": 443,
+          "params": {
+            "url": "https://10.10.2.30/health",
+            "host_header": "portal.corp.local",
+            "expected_status": [200],
+            "keyword": "OK",
+            "verify_ssl": false,
+            "ssl_warn_days": 30
+          }
+        },
+        {
+          "type": "web",
+          "name": "HTTP 轉址檢查",
+          "port": 80,
+          "params": {
+            "scheme": "http",
+            "path": "/",
+            "expected_status": [200, 301, 302]
+          }
+        }
+      ]
+    },
+    {
+      "id": "db-pg01",
+      "name": "DB-PG01 (PostgreSQL 主庫)",
+      "host": "10.10.3.50",
+      "group": "資料庫叢集",
+      "role": "database",
+      "ping_enabled": true,
+      "ping_count": 4,
+      "ping_warn_ms": 40,
+      "services": [
+        {
+          "type": "db",
+          "name": "PostgreSQL",
+          "port": 5432,
+          "params": {
+            "engine": "postgresql"
+          }
+        },
+        {
+          "type": "tcp",
+          "name": "SSH",
+          "port": 22,
+          "params": {
+            "grab_banner": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "db-mssql01",
+      "name": "DB-MSSQL01 (ERP SQL Server)",
+      "host": "10.10.3.51",
+      "group": "資料庫叢集",
+      "role": "database",
+      "ping_enabled": true,
+      "ping_count": 4,
+      "services": [
+        {
+          "type": "db",
+          "name": "MSSQL Server",
+          "port": 1433,
+          "params": {
+            "engine": "mssql"
+          }
+        },
+        {
+          "type": "tcp",
+          "name": "RDP",
+          "port": 3389
+        }
+      ]
+    },
+    {
+      "id": "db-mysql01",
+      "name": "DB-MYSQL01 (CRM MySQL & Redis)",
+      "host": "10.10.3.52",
+      "group": "資料庫叢集",
+      "role": "database",
+      "ping_enabled": true,
+      "ping_count": 4,
+      "services": [
+        {
+          "type": "db",
+          "name": "MySQL/MariaDB",
+          "port": 3306,
+          "params": {
+            "engine": "mysql"
+          }
+        },
+        {
+          "type": "db",
+          "name": "Redis Cache",
+          "port": 6379,
+          "params": {
+            "engine": "redis"
+          }
+        }
+      ]
+    },
+    {
+      "id": "sw-core01",
+      "name": "SW-CORE01 (核心交換器)",
+      "host": "10.10.0.2",
+      "group": "網路設備",
+      "role": "network",
+      "ping_enabled": true,
+      "ping_count": 4,
+      "ping_warn_ms": 20,
+      "services": [
+        {
+          "type": "tcp",
+          "name": "管理埠 (SSH/HTTPS)",
+          "params": {
+            "ports": [22, 443]
+          }
+        }
+      ]
+    }
+  ]
+}
