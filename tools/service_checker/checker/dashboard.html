@@ -1,0 +1,876 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>多設備 Ping 與企業服務健康巡檢儀表板</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --surface: #131c31;
+    --surface-2: #0f172a;
+    --surface-hover: #1b2640;
+    --border: #25324d;
+    --text: #f1f5f9;
+    --text-soft: #cbd5e1;
+    --muted: #8ea0bc;
+    --accent: #38bdf8;
+    --accent-bg: rgba(56, 189, 248, 0.14);
+    --ok: #22c55e;
+    --ok-bg: rgba(34, 197, 94, 0.14);
+    --warn: #f59e0b;
+    --warn-bg: rgba(245, 158, 11, 0.16);
+    --down: #ef4444;
+    --down-bg: rgba(239, 68, 68, 0.16);
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+    line-height: 1.5;
+  }
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    background: rgba(11, 17, 32, 0.92);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 24px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 14px;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-icon {
+    width: 38px; height: 38px; border-radius: 10px;
+    background: linear-gradient(135deg, #0ea5e9, #2563eb);
+    display: grid; place-items: center; font-weight: 800; font-size: 16px; color: #fff;
+    box-shadow: 0 4px 14px rgba(14, 165, 233, 0.35);
+  }
+  .brand h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; }
+  .brand-sub { font-size: 12px; color: var(--muted); }
+  .mode-pill {
+    font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--accent);
+    letter-spacing: .04em;
+  }
+  .mode-pill.demo { color: #fcd34d; border-color: rgba(245,158,11,.4); background: rgba(245,158,11,.12); }
+
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .btn {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    padding: 7px 13px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all .15s ease;
+    text-decoration: none;
+  }
+  .btn:hover { background: var(--surface-hover); border-color: #3b4f76; }
+  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .btn-primary {
+    background: #0284c7;
+    border-color: #0ea5e9;
+    color: #fff;
+  }
+  .btn-primary:hover { background: #0369a1; }
+  .btn-sm { padding: 4px 9px; font-size: 12px; border-radius: 6px; }
+  .btn-danger { color: #fca5a5; border-color: rgba(239,68,68,.35); }
+  .btn-danger:hover { background: rgba(239,68,68,.18); }
+
+  select, input[type="text"], input[type="number"], input[type="search"], textarea {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 7px 10px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-family: inherit;
+  }
+  select:focus, input:focus, textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+
+  .container { max-width: 1440px; margin: 0 auto; padding: 20px 24px 40px; }
+
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .kpi {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+  }
+  .kpi-label { font-size: 11.5px; color: var(--muted); font-weight: 600; letter-spacing: .03em; }
+  .kpi-value { font-size: 26px; font-weight: 800; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .c-ok { color: var(--ok); }
+  .c-warn { color: var(--warn); }
+  .c-down { color: var(--down); }
+  .c-accent { color: var(--accent); }
+
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+  }
+  .filter-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .pill-btn {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text-soft);
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .pill-btn.active {
+    background: var(--accent-bg);
+    border-color: var(--accent);
+    color: #e0f2fe;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    margin-bottom: 18px;
+  }
+  .card-hdr {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    background: rgba(15, 23, 42, 0.55);
+  }
+  .card-title { font-size: 14px; font-weight: 700; margin: 0; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th {
+    text-align: left;
+    padding: 11px 14px;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--muted);
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  td {
+    padding: 12px 14px;
+    border-bottom: 1px solid rgba(37, 50, 77, 0.7);
+    vertical-align: top;
+  }
+  tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: rgba(255, 255, 255, 0.02); }
+
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+  .muted { color: var(--muted); }
+  .sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .dev-name { font-weight: 700; font-size: 13.5px; }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+  .st-ok { background: var(--ok-bg); color: var(--ok); }
+  .st-ok .dot { background: var(--ok); }
+  .st-warn { background: var(--warn-bg); color: var(--warn); }
+  .st-warn .dot { background: var(--warn); }
+  .st-down, .st-error { background: var(--down-bg); color: var(--down); }
+  .st-down .dot, .st-error .dot { background: var(--down); }
+  .st-skipped { background: rgba(148, 163, 184, 0.14); color: var(--muted); }
+
+  .ping-bar-bg {
+    height: 5px; width: 120px; border-radius: 999px; background: var(--surface-2);
+    overflow: hidden; margin-top: 5px; border: 1px solid rgba(255,255,255,.05);
+  }
+  .ping-bar-fill { height: 100%; border-radius: 999px; transition: width .3s ease; }
+
+  .svc-list { display: flex; flex-direction: column; gap: 6px; }
+  .svc-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+    background: rgba(15, 23, 42, 0.55);
+    border: 1px solid rgba(37, 50, 77, 0.7);
+    border-radius: 8px;
+    padding: 6px 10px;
+  }
+  .svc-tag {
+    font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 5px;
+    white-space: nowrap;
+  }
+  .svc-ok { background: var(--ok-bg); color: #86efac; }
+  .svc-warn { background: var(--warn-bg); color: #fde68a; }
+  .svc-down, .svc-error { background: var(--down-bg); color: #fca5a5; }
+  .svc-skipped { background: rgba(148,163,184,.16); color: var(--muted); }
+  .svc-msg { font-size: 12.5px; color: var(--text-soft); flex: 1; min-width: 180px; }
+  .svc-lat { font-size: 11.5px; color: var(--muted); }
+
+  .history-strip {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding: 12px 16px;
+  }
+  .hist-item {
+    flex: 0 0 auto;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 12px;
+    min-width: 155px;
+    font-size: 12px;
+  }
+
+  /* Quick check bar */
+  .quick-bar {
+    display: grid;
+    grid-template-columns: 1.2fr 1.8fr auto;
+    gap: 10px;
+    padding: 14px 16px;
+    align-items: center;
+  }
+  @media (max-width: 900px) {
+    .quick-bar { grid-template-columns: 1fr; }
+  }
+  .quick-result {
+    padding: 0 16px 14px;
+    display: none;
+  }
+
+  /* Modal */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(2, 6, 23, 0.75);
+    display: none; align-items: center; justify-content: center; z-index: 60; padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    width: 100%;
+    max-width: 680px;
+    max-height: 90vh;
+    overflow-y: auto;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+  }
+  .modal-hdr {
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .modal-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+  .modal-ftr {
+    padding: 12px 18px; border-top: 1px solid var(--border);
+    display: flex; justify-content: flex-end; gap: 8px;
+  }
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .form-field { display: flex; flex-direction: column; gap: 4px; }
+  .form-field label { font-size: 12px; color: var(--muted); font-weight: 600; }
+  .svc-preset-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+  .diag-panel {
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    padding: 13px 16px;
+    margin-bottom: 16px;
+  }
+  .diag-panel.diag-ok { border-color: rgba(34,197,94,.45); background: rgba(34,197,94,.08); }
+  .diag-panel.diag-warn { border-color: rgba(245,158,11,.5); background: rgba(245,158,11,.10); }
+  .diag-panel.diag-down { border-color: rgba(239,68,68,.55); background: rgba(239,68,68,.12); }
+  .diag-top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 6px; }
+  .diag-list { margin: 6px 0 0; padding-left: 18px; font-size: 13px; color: var(--text-soft); }
+  .toast {
+    position: fixed; bottom: 20px; right: 20px; z-index: 80;
+    background: #1e293b; border: 1px solid var(--accent); color: var(--text);
+    padding: 10px 16px; border-radius: 10px; font-size: 13px; display: none;
+    box-shadow: 0 10px 30px rgba(0,0,0,.45);
+  }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">SC</div>
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <h1>多設備 Ping 與企業服務健康巡檢（本機離線版）</h1>
+          <span id="modePill" class="mode-pill">載入中</span>
+        </div>
+        <div class="brand-sub" id="scanMeta">純本機 127.0.0.1 執行 · 斷網可用 · AD / DHCP / DNS / Web / DB / TCP 併發巡檢</div>
+      </div>
+    </div>
+
+    <div class="actions">
+      <select id="autoRefresh" title="自動定時巡檢間隔">
+        <option value="0">自動巡檢：關閉</option>
+        <option value="15">每 15 秒自動巡檢</option>
+        <option value="30">每 30 秒自動巡檢</option>
+        <option value="60">每 60 秒自動巡檢</option>
+      </select>
+      <button id="btnScanAll" class="btn btn-primary" onclick="triggerScan()">⟳ 立即全體巡檢</button>
+      <button class="btn" onclick="openModal()">+ 新增設備</button>
+      <button class="btn" onclick="saveLocalReports()" title="將 HTML/CSV/JSON 寫入本機 reports 資料夾">💾 存本機報告</button>
+      <a class="btn" href="/api/export/html" download>⬇ HTML</a>
+      <a class="btn" href="/api/export/csv" download>⬇ CSV</a>
+      <a class="btn" href="/api/export/json" download>⬇ JSON</a>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="diagPanel" class="diag-panel" style="display:none;"></section>
+    <section class="kpi-grid" id="kpiGrid"></section>
+
+    <!-- 即時單台快測 -->
+    <section class="card">
+      <div class="card-hdr">
+        <h2 class="card-title">⚡ 即時單台快測（免寫入設定檔，立刻驗證 Ping + 服務）</h2>
+        <span class="sub">語法範例：<code>ad;dns:corp.local;dhcp;web:https://10.0.0.1;db:postgresql:5432;tcp:22,3389</code></span>
+      </div>
+      <div class="quick-bar">
+        <input id="quickHost" type="text" placeholder="輸入目標 IP 或主機名稱（例：8.8.8.8 或 10.10.1.10）" />
+        <input id="quickServices" type="text" placeholder="服務規格（留空僅 Ping，例：dns:example.com;web:443;tcp:22,80）" />
+        <button id="btnQuickCheck" class="btn btn-primary" onclick="runQuickCheck()">執行快測</button>
+      </div>
+      <div id="quickResult" class="quick-result"></div>
+    </section>
+
+    <!-- 篩選列 -->
+    <section class="toolbar">
+      <div class="filter-group">
+        <input id="searchInput" type="search" style="min-width:250px;" placeholder="搜尋設備名稱、IP、服務或異常訊息..." oninput="renderTable()" />
+        <button class="pill-btn active" data-st="all" onclick="setStatusFilter('all', this)">全部</button>
+        <button class="pill-btn" data-st="down" onclick="setStatusFilter('down', this)">異常 DOWN</button>
+        <button class="pill-btn" data-st="warn" onclick="setStatusFilter('warn', this)">預警 WARN</button>
+        <button class="pill-btn" data-st="ok" onclick="setStatusFilter('ok', this)">正常 OK</button>
+      </div>
+      <div class="filter-group">
+        <select id="groupFilter" onchange="renderTable()"><option value="all">全部群組</option></select>
+        <select id="svcTypeFilter" onchange="renderTable()">
+          <option value="all">全部服務類型</option>
+          <option value="ad">AD (Active Directory)</option>
+          <option value="dhcp">DHCP</option>
+          <option value="dns">DNS</option>
+          <option value="web">Web (HTTP/HTTPS)</option>
+          <option value="db">DB (資料庫)</option>
+          <option value="tcp">TCP 自訂埠</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- 主巡檢總表 -->
+    <section class="card">
+      <div class="card-hdr">
+        <h2 class="card-title" id="tableTitle">設備健康巡檢結果</h2>
+        <span class="sub" id="configInfo"></span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:105px;">狀態</th>
+              <th style="width:210px;">設備 / 群組</th>
+              <th style="width:135px;">主機 / IP</th>
+              <th style="width:205px;">ICMP Ping (Avg / Jitter / Loss)</th>
+              <th>服務健康詳情</th>
+              <th style="width:130px;">操作</th>
+            </tr>
+          </thead>
+          <tbody id="deviceTbody">
+            <tr><td colspan="6" class="muted" style="text-align:center;padding:30px;">載入巡檢資料中...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 近期巡檢紀錄 -->
+    <section class="card">
+      <div class="card-hdr">
+        <h2 class="card-title">近期巡檢批次紀錄</h2>
+        <span class="sub" id="historyCount">0 筆</span>
+      </div>
+      <div class="history-strip" id="historyStrip"></div>
+    </section>
+  </main>
+
+  <!-- 新增 / 編輯設備 Modal -->
+  <div id="deviceModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-hdr">
+        <strong id="modalTitle">新增巡檢設備</strong>
+        <button class="btn btn-sm" onclick="closeModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="fId" />
+        <div class="form-grid">
+          <div class="form-field">
+            <label>設備名稱 *</label>
+            <input id="fName" type="text" placeholder="例：AD-DC01 (主網域控制站)" />
+          </div>
+          <div class="form-field">
+            <label>主機 / IP *</label>
+            <input id="fHost" type="text" placeholder="例：10.10.1.10" />
+          </div>
+          <div class="form-field">
+            <label>群組</label>
+            <input id="fGroup" type="text" value="核心基礎服務" />
+          </div>
+          <div class="form-field">
+            <label>角色</label>
+            <select id="fRole">
+              <option value="ad_dc">AD Domain Controller</option>
+              <option value="dhcp">DHCP Server</option>
+              <option value="dns">DNS Server</option>
+              <option value="web">Web / Application</option>
+              <option value="database">Database Server</option>
+              <option value="network">Switch / Firewall / AP</option>
+              <option value="server" selected>General Server</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label>Ping 次數 / 延遲預警門檻 (ms)</label>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <label style="display:flex;align-items:center;gap:4px;color:var(--text);">
+                <input id="fPingEnabled" type="checkbox" checked /> 啟用 Ping
+              </label>
+              <input id="fPingCount" type="number" min="1" max="20" value="4" style="width:70px;" />
+              <input id="fPingWarn" type="number" min="5" max="5000" value="100" style="width:85px;" />
+            </div>
+          </div>
+          <div class="form-field">
+            <label>備註</label>
+            <input id="fNotes" type="text" placeholder="機櫃位置、用途說明..." />
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label>服務檢查清單（JSON 陣列，或點下方快捷按鈕自動加入）</label>
+          <div class="svc-preset-bar">
+            <button type="button" class="btn btn-sm" onclick="appendPreset('ad')">+ AD (389/636/88/445)</button>
+            <button type="button" class="btn btn-sm" onclick="appendPreset('dns')">+ DNS (UDP 53)</button>
+            <button type="button" class="btn btn-sm" onclick="appendPreset('dhcp')">+ DHCP (UDP 67)</button>
+            <button type="button" class="btn btn-sm" onclick="appendPreset('web')">+ Web HTTPS/SSL</button>
+            <button type="button" class="btn btn-sm" onclick="appendPreset('db_pg')">+ PostgreSQL</button>
+            <button type="button" class="btn btn-sm" onclick="appendPreset('db_mysql')">+ MySQL</button>
+            <button type="button" class="btn btn-sm" onclick="appendPreset('db_mssql')">+ MSSQL</button>
+            <button type="button" class="btn btn-sm" onclick="appendPreset('db_redis')">+ Redis</button>
+            <button type="button" class="btn btn-sm" onclick="appendPreset('tcp')">+ 自訂 TCP 埠</button>
+          </div>
+          <textarea id="fServicesJson" rows="7" class="mono" style="margin-top:6px;">[]</textarea>
+        </div>
+      </div>
+      <div class="modal-ftr">
+        <button class="btn" onclick="closeModal()">取消</button>
+        <button class="btn btn-primary" onclick="saveDevice()">儲存並立即檢查</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+<script>
+let appState = { targets: [], latest: null, history: [], mode: 'live', config_path: '' };
+let statusFilter = 'all';
+let refreshTimer = null;
+
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3200);
+}
+
+async function fetchState() {
+  const res = await fetch('/api/state');
+  appState = await res.json();
+  renderAll();
+}
+
+async function triggerScan(deviceId = null) {
+  const btn = document.getElementById('btnScanAll');
+  btn.disabled = true;
+  btn.textContent = deviceId ? '⟳ 單台檢測中...' : '⟳ 全體併發巡檢中...';
+  try {
+    const res = await fetch('/api/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(deviceId ? { device_id: deviceId } : {})
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '掃描失敗');
+    await fetchState();
+    showToast(deviceId ? `已完成單台巡檢 (${data.duration_ms || 0}ms)` : `全體巡檢完成！共 ${data.total_devices} 台設備，耗時 ${Math.round(data.duration_ms)}ms`);
+  } catch (err) {
+    showToast('錯誤：' + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '⟳ 立即全體巡檢';
+  }
+}
+
+async function runQuickCheck() {
+  const host = document.getElementById('quickHost').value.trim();
+  const services = document.getElementById('quickServices').value.trim();
+  if (!host) { showToast('請先輸入目標 IP 或主機名稱'); return; }
+  const btn = document.getElementById('btnQuickCheck');
+  const box = document.getElementById('quickResult');
+  btn.disabled = true;
+  btn.textContent = '偵測中...';
+  try {
+    const res = await fetch('/api/quick-check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ host, services })
+    });
+    const dev = await res.json();
+    if (!res.ok) throw new Error(dev.error || '快測失敗');
+    box.style.display = 'block';
+    box.innerHTML = `
+      <div style="border:1px solid var(--border);border-radius:10px;padding:12px 14px;background:var(--surface-2);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>${renderStatusBadge(dev.status)} <strong class="mono" style="margin-left:6px;">${esc(dev.host)}</strong> <span class="muted">（耗時 ${Math.round(dev.duration_ms)}ms）</span></div>
+          <button class="btn btn-sm" onclick="document.getElementById('quickResult').style.display='none'">收合</button>
+        </div>
+        <div style="margin-bottom:8px;"><strong>Ping：</strong>${renderPingCell(dev.ping)}</div>
+        <div class="svc-list">${(dev.services || []).map(renderSvcItem).join('') || '<span class="muted">僅執行 ICMP Ping</span>'}</div>
+      </div>`;
+  } catch (err) {
+    showToast('快測失敗：' + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '執行快測';
+  }
+}
+
+function renderStatusBadge(st) {
+  const map = { ok: '正常 OK', warn: '預警 WARN', down: '異常 DOWN', error: '錯誤 ERR', skipped: '略過' };
+  return `<span class="badge st-${esc(st)}"><span class="dot"></span>${map[st] || esc(st)}</span>`;
+}
+
+function renderPingCell(ping) {
+  if (!ping || !ping.enabled) return '<span class="muted">未啟用 Ping</span>';
+  if (ping.status === 'down' || ping.status === 'error') {
+    return `<div class="c-down" style="font-weight:700;">DOWN (100% 遺失)</div><div class="sub">${esc(ping.message)}</div>`;
+  }
+  const avg = ping.avg_ms != null ? ping.avg_ms.toFixed(1) + ' ms' : '—';
+  const jit = ping.jitter_ms != null ? '±' + ping.jitter_ms.toFixed(1) + ' ms' : '—';
+  const mm = (ping.min_ms != null && ping.max_ms != null) ? `${ping.min_ms.toFixed(1)}/${ping.max_ms.toFixed(1)} ms` : '—';
+  const loss = `${Number(ping.packet_loss_pct || 0).toFixed(0)}%`;
+  const pct = Math.min(100, Math.max(6, ((ping.avg_ms || 1) / 150) * 100));
+  const color = ping.status === 'warn' ? 'var(--warn)' : 'var(--ok)';
+  return `
+    <div class="mono"><strong>${avg}</strong> <span class="muted">(${jit})</span></div>
+    <div class="sub mono">min/max ${mm} · loss ${loss}</div>
+    <div class="ping-bar-bg"><div class="ping-bar-fill" style="width:${pct}%;background:${color};"></div></div>
+  `;
+}
+
+function renderSvcItem(s) {
+  const lat = s.latency_ms != null ? s.latency_ms.toFixed(1) + 'ms' : '—';
+  return `
+    <div class="svc-item">
+      <span class="svc-tag svc-${esc(s.status)}">${esc(s.type.toUpperCase())} · ${esc(s.name)}</span>
+      <span class="svc-msg">${esc(s.message)}</span>
+      <span class="svc-lat mono">${lat}</span>
+    </div>`;
+}
+
+async function saveLocalReports() {
+  try {
+    const res = await fetch('/api/save-local', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '儲存失敗');
+    showToast(`已儲存 HTML / CSV / JSON 至本機目錄：${data.dir}`);
+  } catch (err) {
+    showToast('儲存失敗：' + err.message);
+  }
+}
+
+function renderAll() {
+  const pill = document.getElementById('modePill');
+  pill.textContent = appState.mode === 'demo' ? 'DEMO 模擬模式' : 'LIVE 本機即時巡檢';
+  pill.className = 'mode-pill' + (appState.mode === 'demo' ? ' demo' : '');
+
+  const latest = appState.latest;
+  document.getElementById('configInfo').textContent = appState.config_path ? `設定檔：${appState.config_path}` : '記憶體設定（Demo / CLI）';
+
+  const diagEl = document.getElementById('diagPanel');
+  if (latest && (latest.local_network || (latest.diagnosis && latest.diagnosis.length))) {
+    const ln = latest.local_network || {};
+    const ns = ln.network_state || 'unknown';
+    const cls = (ns === 'offline' || latest.devices_down > 0) ? 'diag-down' : ((ns === 'degraded' || latest.devices_warn > 0) ? 'diag-warn' : 'diag-ok');
+    const ips = (ln.local_ips && ln.local_ips.length) ? ln.local_ips.join(', ') : '無有效 IP';
+    const gw = ln.default_gateway || '未偵測';
+    const dns = (ln.dns_servers && ln.dns_servers.length) ? ln.dns_servers.join(', ') : '未偵測';
+    const hints = (latest.diagnosis || []).map(h => `<li>${esc(h)}</li>`).join('');
+    diagEl.className = 'diag-panel ' + cls;
+    diagEl.style.display = 'block';
+    diagEl.innerHTML = `
+      <div class="diag-top">
+        <strong>🩺 本機網路自我診斷與異常研判</strong>
+        <span class="mono muted">本機：${esc(ln.hostname || 'localhost')} · IP：${esc(ips)} · 預設閘道：${esc(gw)} · DNS：${esc(dns)}</span>
+      </div>
+      ${ln.summary ? `<div style="font-size:13px;">${esc(ln.summary)}</div>` : ''}
+      ${hints ? `<ul class="diag-list">${hints}</ul>` : ''}
+    `;
+  } else {
+    diagEl.style.display = 'none';
+  }
+
+  if (latest) {
+    document.getElementById('scanMeta').textContent =
+      `最後巡檢：${latest.finished_at} · 併發耗時：${Math.round(latest.duration_ms)} ms · 編號：${latest.scan_id}`;
+    const passRate = latest.total_services > 0 ? ((latest.services_ok / latest.total_services) * 100).toFixed(1) + '%' : '—';
+    const avgPing = latest.avg_ping_ms != null ? latest.avg_ping_ms.toFixed(1) + ' ms' : '—';
+    document.getElementById('kpiGrid').innerHTML = `
+      <div class="kpi"><div class="kpi-label">納管設備總數</div><div class="kpi-value">${latest.total_devices}</div><div class="kpi-sub">同時非同步併發檢測</div></div>
+      <div class="kpi"><div class="kpi-label">設備正常 (OK)</div><div class="kpi-value c-ok">${latest.devices_ok}</div><div class="kpi-sub">Ping 與服務全數正常</div></div>
+      <div class="kpi"><div class="kpi-label">設備預警 (WARN)</div><div class="kpi-value c-warn">${latest.devices_warn}</div><div class="kpi-sub">高延遲 / 憑證到期 / 部分異常</div></div>
+      <div class="kpi"><div class="kpi-label">設備異常 (DOWN)</div><div class="kpi-value c-down">${latest.devices_down}</div><div class="kpi-sub">離線或關鍵服務中斷</div></div>
+      <div class="kpi"><div class="kpi-label">服務檢查通過率</div><div class="kpi-value c-accent">${passRate}</div><div class="kpi-sub">${latest.services_ok} / ${latest.total_services} 項服務正常</div></div>
+      <div class="kpi"><div class="kpi-label">平均 Ping 延遲</div><div class="kpi-value">${avgPing}</div><div class="kpi-sub">全設備 ICMP RTT 均值</div></div>
+    `;
+  }
+
+  // Populate group filter
+  const gf = document.getElementById('groupFilter');
+  const prevG = gf.value;
+  const groups = [...new Set((appState.targets || []).map(t => t.group || 'General'))];
+  gf.innerHTML = '<option value="all">全部群組</option>' + groups.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
+  if (groups.includes(prevG)) gf.value = prevG;
+
+  renderTable();
+  renderHistory();
+}
+
+function setStatusFilter(st, btn) {
+  statusFilter = st;
+  document.querySelectorAll('.toolbar .pill-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  renderTable();
+}
+
+function renderTable() {
+  const tbody = document.getElementById('deviceTbody');
+  const latest = appState.latest;
+  if (!latest || !latest.results || !latest.results.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted" style="text-align:center;padding:28px;">尚無設備，請點擊右上角「+ 新增設備」。</td></tr>';
+    return;
+  }
+
+  const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
+  const grp = document.getElementById('groupFilter').value;
+  const svcType = document.getElementById('svcTypeFilter').value;
+
+  const rows = latest.results.filter(d => {
+    if (statusFilter !== 'all' && d.status !== statusFilter) return false;
+    if (grp !== 'all' && d.group !== grp) return false;
+    if (svcType !== 'all' && !(d.services || []).some(s => s.type === svcType)) return false;
+    if (q) {
+      const hay = [
+        d.name, d.host, d.group, d.role, d.notes,
+        d.ping && d.ping.message,
+        ...(d.services || []).map(s => `${s.name} ${s.type} ${s.message}`)
+      ].join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  document.getElementById('tableTitle').textContent = `設備健康巡檢結果（顯示 ${rows.length} / ${latest.results.length} 台）`;
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">查無符合篩選條件的設備。</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = rows.map(d => `
+    <tr>
+      <td>${renderStatusBadge(d.status)}</td>
+      <td>
+        <div class="dev-name">${esc(d.name)}</div>
+        <div class="sub">${esc(d.group)} · ${esc(d.role)}</div>
+        ${d.notes ? `<div class="sub">${esc(d.notes)}</div>` : ''}
+      </td>
+      <td class="mono">${esc(d.host)}</td>
+      <td>${renderPingCell(d.ping)}</td>
+      <td><div class="svc-list">${(d.services || []).map(renderSvcItem).join('') || '<span class="muted">僅 ICMP Ping</span>'}</div></td>
+      <td>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;">
+          <button class="btn btn-sm" onclick="triggerScan('${esc(d.id)}')" title="單台重新檢查">⟳ 重測</button>
+          <button class="btn btn-sm" onclick="editDevice('${esc(d.id)}')">編輯</button>
+          <button class="btn btn-sm btn-danger" onclick="deleteDevice('${esc(d.id)}')">刪除</button>
+        </div>
+      </td>
+    </tr>
+  `).join('');
+}
+
+function renderHistory() {
+  const hist = appState.history || [];
+  document.getElementById('historyCount').textContent = `${hist.length} 筆`;
+  const el = document.getElementById('historyStrip');
+  if (!hist.length) {
+    el.innerHTML = '<span class="muted">尚無紀錄</span>';
+    return;
+  }
+  el.innerHTML = hist.slice().reverse().map(h => `
+    <div class="hist-item">
+      <div class="mono" style="font-weight:700;">${esc(h.finished_at.slice(11, 19))} <span class="muted">(${Math.round(h.duration_ms)}ms)</span></div>
+      <div style="margin-top:4px;">
+        <span class="c-ok">OK ${h.devices_ok}</span> ·
+        <span class="c-warn">WARN ${h.devices_warn}</span> ·
+        <span class="c-down">DOWN ${h.devices_down}</span>
+      </div>
+      <div class="sub">Avg Ping: ${h.avg_ping_ms != null ? h.avg_ping_ms.toFixed(1) + 'ms' : '—'}</div>
+    </div>
+  `).join('');
+}
+
+/* Modal CRUD */
+function openModal(target = null) {
+  document.getElementById('modalTitle').textContent = target ? `編輯設備：${target.name}` : '新增巡檢設備';
+  document.getElementById('fId').value = target ? target.id : '';
+  document.getElementById('fName').value = target ? target.name : '';
+  document.getElementById('fHost').value = target ? target.host : '';
+  document.getElementById('fGroup').value = target ? target.group : '核心基礎服務';
+  document.getElementById('fRole').value = target ? target.role : 'server';
+  document.getElementById('fPingEnabled').checked = target ? !!target.ping_enabled : true;
+  document.getElementById('fPingCount').value = target ? target.ping_count : 4;
+  document.getElementById('fPingWarn').value = target ? target.ping_warn_ms : 100;
+  document.getElementById('fNotes').value = target ? (target.notes || '') : '';
+  document.getElementById('fServicesJson').value = JSON.stringify(target ? (target.services || []) : [], null, 2);
+  document.getElementById('deviceModal').classList.add('open');
+}
+
+function closeModal() {
+  document.getElementById('deviceModal').classList.remove('open');
+}
+
+function editDevice(id) {
+  const t = (appState.targets || []).find(x => x.id === id);
+  if (t) openModal(t);
+}
+
+function appendPreset(kind) {
+  const presets = {
+    ad: { type: 'ad', name: 'Active Directory', params: { ports: [389, 636, 88, 445], ssl_warn_days: 30 } },
+    dns: { type: 'dns', name: 'DNS 解析', port: 53, params: { query: 'example.com', record_type: 'A' } },
+    dhcp: { type: 'dhcp', name: 'DHCP Server', port: 67, params: { mode: 'auto', aux_ports: [135, 445] } },
+    web: { type: 'web', name: 'Web HTTPS', port: 443, params: { scheme: 'https', path: '/', ssl_warn_days: 30 } },
+    db_pg: { type: 'db', name: 'PostgreSQL', port: 5432, params: { engine: 'postgresql' } },
+    db_mysql: { type: 'db', name: 'MySQL/MariaDB', port: 3306, params: { engine: 'mysql' } },
+    db_mssql: { type: 'db', name: 'MSSQL Server', port: 1433, params: { engine: 'mssql' } },
+    db_redis: { type: 'db', name: 'Redis', port: 6379, params: { engine: 'redis' } },
+    tcp: { type: 'tcp', name: 'TCP 自訂埠', params: { ports: [22, 3389] } },
+  };
+  let arr = [];
+  try { arr = JSON.parse(document.getElementById('fServicesJson').value || '[]'); } catch { arr = []; }
+  arr.push(presets[kind]);
+  document.getElementById('fServicesJson').value = JSON.stringify(arr, null, 2);
+}
+
+async function saveDevice() {
+  const name = document.getElementById('fName').value.trim();
+  const host = document.getElementById('fHost').value.trim();
+  if (!name || !host) { showToast('請填寫設備名稱與主機/IP'); return; }
+  let services = [];
+  try {
+    services = JSON.parse(document.getElementById('fServicesJson').value || '[]');
+    if (!Array.isArray(services)) throw new Error('服務設定必須為 JSON 陣列');
+  } catch (e) {
+    showToast('服務 JSON 格式錯誤：' + e.message);
+    return;
+  }
+  const payload = {
+    id: document.getElementById('fId').value || undefined,
+    name,
+    host,
+    group: document.getElementById('fGroup').value.trim() || 'General',
+    role: document.getElementById('fRole').value,
+    ping_enabled: document.getElementById('fPingEnabled').checked,
+    ping_count: Number(document.getElementById('fPingCount').value || 4),
+    ping_warn_ms: Number(document.getElementById('fPingWarn').value || 100),
+    notes: document.getElementById('fNotes').value.trim(),
+    services,
+  };
+  const res = await fetch('/api/targets', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) { showToast('儲存失敗：' + (data.error || '未知錯誤')); return; }
+  closeModal();
+  showToast('已儲存設備並執行檢查');
+  await triggerScan(data.id);
+}
+
+async function deleteDevice(id) {
+  if (!confirm(`確定要刪除設備 ${id} 嗎？`)) return;
+  const res = await fetch('/api/targets/' + encodeURIComponent(id), { method: 'DELETE' });
+  if (res.ok) {
+    showToast('已刪除設備');
+    await fetchState();
+  }
+}
+
+document.getElementById('autoRefresh').addEventListener('change', (e) => {
+  clearInterval(refreshTimer);
+  const sec = Number(e.target.value || 0);
+  if (sec > 0) {
+    refreshTimer = setInterval(() => triggerScan(), sec * 1000);
+    showToast(`已啟用每 ${sec} 秒自動巡檢`);
+  } else {
+    showToast('已關閉自動巡檢');
+  }
+});
+
+fetchState();
+</script>
+</body>
+</html>

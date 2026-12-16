@@ -1,0 +1,9 @@
+id,name,host,group,role,ping_enabled,ping_count,ping_warn_ms,services,notes
+dc-01,AD-DC01 主網域控制站,10.10.1.10,核心基礎服務,ad_dc,true,4,50,ad;dns:corp.local:A,Primary AD & DNS
+dc-02,AD-DC02 備援控制站,10.10.1.11,核心基礎服務,ad_dc,true,4,50,ad:389,636,88,445;dns:corp.local:A,Secondary AD & DNS
+dhcp-01,DHCP-SRV01 配發主機,10.10.1.20,核心基礎服務,dhcp,true,4,50,dhcp:135,445;tcp:5985,Windows DHCP Server
+web-01,WEB-PORTAL 企業入口網,10.10.2.30,應用與網頁服務,web,true,4,80,web:https://10.10.2.30/;web:80,Intranet Portal
+db-pg,DB-PG01 PostgreSQL,10.10.3.50,資料庫叢集,database,true,4,40,db:postgresql:5432;tcp:22,Primary PG
+db-ms,DB-MSSQL01 ERP 資料庫,10.10.3.51,資料庫叢集,database,true,4,40,db:mssql:1433;tcp:3389,SQL Server
+db-my,DB-MYSQL01 CRM 資料庫,10.10.3.52,資料庫叢集,database,true,4,40,db:mysql:3306;db:redis:6379,MariaDB + Redis
+sw-01,SW-CORE01 核心交換器,10.10.0.2,網路設備,network,true,4,20,tcp:22,443,Aruba Core Switch
