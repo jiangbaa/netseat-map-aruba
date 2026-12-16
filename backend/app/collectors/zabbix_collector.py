@@ -36,7 +36,10 @@ class ZabbixTelemetryClient:
         if self.api_token:
             headers["Authorization"] = f"Bearer {self.api_token}"
         payload = {"jsonrpc": "2.0", "method": method, "params": params, "id": 1}
-        resp = httpx.post(self.url, json=payload, headers=headers, timeout=10.0)
+        with httpx.Client(verify=False, timeout=10.0) as client:
+            resp = client.post(self.url, json=payload, headers=headers)
+            if resp.status_code in (301, 302, 307, 308) and resp.headers.get("location"):
+                resp = client.post(resp.headers["location"], json=payload, headers=headers)
         resp.raise_for_status()
         data = resp.json()
         if "error" in data:
