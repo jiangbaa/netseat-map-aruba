@@ -93,15 +93,20 @@ class DiscoveryService:
             all_switches = (raw.get("core_switches", []) or []) + (raw.get("access_switches", []) or [])
             switch_inv = {item["switch_id"]: dict(item) for item in all_switches if item.get("switch_id")}
 
-        # 同時載入資料庫中所有納管交換器（含透過網頁「＋ 新增設備」加入的設備）
+        # 同時載入資料庫中所有納管交換器（含透過網頁「＋ 新增設備」加入的設備與個別 SNMP 版本設定）
         db_core_ips: list[tuple[str, dict[str, Any]]] = []
+        has_device_snmp = False
         try:
             db_sw = self.db.fetch_all(
-                "SELECT switch_id, hostname, mgmt_ip, vendor, model, poe_capable, device_role FROM network_devices "
-                "WHERE device_role IN ('core_switch', 'access_switch', 'firewall')"
+                "SELECT switch_id, hostname, mgmt_ip, vendor, model, poe_capable, device_role, snmp_version, snmp_community "
+                "FROM network_devices WHERE device_role IN ('core_switch', 'access_switch', 'firewall')"
             )
             for row in db_sw:
                 sid = row["switch_id"]
+                d_snmp_ver = (row.get("snmp_version") or "").strip() or None
+                d_snmp_comm = (row.get("snmp_community") or "").strip() or None
+                if d_snmp_ver in ("2", "2c", "3") or d_snmp_comm:
+                    has_device_snmp = True
                 info = {
                     "switch_id": sid,
                     "hostname": row["hostname"],
@@ -109,16 +114,24 @@ class DiscoveryService:
                     "vendor": row["vendor"] or "aruba_aoscx",
                     "model": row["model"] or "Managed Switch",
                     "poe_capable": bool(row.get("poe_capable", True)),
+                    "snmp_version": d_snmp_ver,
+                    "snmp_community": d_snmp_comm,
                     "ssh_port": 22,
                 }
-                if row["device_role"] in ("core_switch", "access_switch") and sid not in switch_inv:
-                    switch_inv[sid] = info
+                if row["device_role"] in ("core_switch", "access_switch"):
+                    if sid in switch_inv:
+                        if d_snmp_ver:
+                            switch_inv[sid]["snmp_version"] = d_snmp_ver
+                        if d_snmp_comm:
+                            switch_inv[sid]["snmp_community"] = d_snmp_comm
+                    else:
+                        switch_inv[sid] = info
                 if row["device_role"] in ("core_switch", "firewall"):
                     db_core_ips.append((str(row["mgmt_ip"]), info))
         except Exception:
             pass
 
-        use_snmp = self._should_use_snmp()
+        use_snmp = self._should_use_snmp() or (settings.discovery_protocol == "auto" and has_device_snmp)
         self.active_protocol = "snmp" if use_snmp else "ssh"
 
         arp_sources: list[ArpDhcpCollector] = []
@@ -215,14 +228,18 @@ class DiscoveryService:
                 poe_cap = bool(item.get("poe_capable", def_poe))
                 rack_name = str(item.get("rack") or item.get("rack_name") or "Rack-01").strip()
                 rack_unit = str(item.get("rack_unit") or "U1").strip()
+                y_snmp_ver = str(item.get("snmp_version") or "").strip().lower() or None
+                if y_snmp_ver == "auto":
+                    y_snmp_ver = None
+                y_snmp_comm = str(item.get("snmp_community") or "").strip() or None
 
                 self.db.execute(
                     """INSERT INTO network_devices (
                         switch_id, hostname, mgmt_ip, vendor, model, os_version,
                         port_count, uplink_count, poe_capable, device_role,
                         floor, idf_room, rack_name, rack_unit,
-                        parent_device_id, parent_port, device_status, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'up', ?)
+                        parent_device_id, parent_port, snmp_version, snmp_community, device_status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'up', ?)
                     ON CONFLICT (switch_id) DO UPDATE SET
                         hostname = EXCLUDED.hostname,
                         mgmt_ip = EXCLUDED.mgmt_ip,
@@ -236,12 +253,14 @@ class DiscoveryService:
                         idf_room = COALESCE(EXCLUDED.idf_room, network_devices.idf_room),
                         rack_name = COALESCE(EXCLUDED.rack_name, network_devices.rack_name),
                         parent_device_id = COALESCE(EXCLUDED.parent_device_id, network_devices.parent_device_id),
-                        parent_port = COALESCE(EXCLUDED.parent_port, network_devices.parent_port)""",
+                        parent_port = COALESCE(EXCLUDED.parent_port, network_devices.parent_port),
+                        snmp_version = COALESCE(EXCLUDED.snmp_version, network_devices.snmp_version),
+                        snmp_community = COALESCE(EXCLUDED.snmp_community, network_devices.snmp_community)""",
                     (
                         sid, hostname, mgmt_ip, vendor, model, os_ver,
                         port_count, uplink_count, self._bool_val(poe_cap), role,
                         floor, idf_room, rack_name, rack_unit,
-                        parent_dev, parent_port, now,
+                        parent_dev, parent_port, y_snmp_ver, y_snmp_comm, now,
                     ),
                 )
                 synced_devices += 1

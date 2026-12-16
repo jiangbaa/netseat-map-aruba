@@ -738,13 +738,17 @@ def create_network_device(payload: DeviceCreateRequest) -> dict[str, Any]:
 
     sid = payload.switch_id.strip()
     hostname = (payload.hostname or f"{sid.lower()}.local").strip()
+    snmp_ver = (payload.snmp_version or "").strip().lower() or None
+    if snmp_ver == "auto":
+        snmp_ver = None
+    snmp_comm = (payload.snmp_community or "").strip() or None
     db.execute(
         """INSERT INTO network_devices (
             switch_id, hostname, mgmt_ip, vendor, model, port_count, uplink_count,
             poe_capable, device_role, floor, idf_room, rack_name, rack_unit,
             parent_device_id, parent_port, serial_number, purchase_date, maintenance_expiry,
-            device_status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'up', ?)
+            snmp_version, snmp_community, device_status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'up', ?)
         ON CONFLICT (switch_id) DO UPDATE SET
             hostname = EXCLUDED.hostname,
             mgmt_ip = EXCLUDED.mgmt_ip,
@@ -762,7 +766,9 @@ def create_network_device(payload: DeviceCreateRequest) -> dict[str, Any]:
             parent_port = COALESCE(EXCLUDED.parent_port, network_devices.parent_port),
             serial_number = COALESCE(EXCLUDED.serial_number, network_devices.serial_number),
             purchase_date = COALESCE(EXCLUDED.purchase_date, network_devices.purchase_date),
-            maintenance_expiry = COALESCE(EXCLUDED.maintenance_expiry, network_devices.maintenance_expiry)""",
+            maintenance_expiry = COALESCE(EXCLUDED.maintenance_expiry, network_devices.maintenance_expiry),
+            snmp_version = EXCLUDED.snmp_version,
+            snmp_community = EXCLUDED.snmp_community""",
         (
             sid, hostname, payload.mgmt_ip.strip(), payload.vendor.strip(), payload.model.strip(),
             payload.port_count, payload.uplink_count,
@@ -771,12 +777,13 @@ def create_network_device(payload: DeviceCreateRequest) -> dict[str, Any]:
             (payload.rack_name or "Rack-01").strip(), (payload.rack_unit or "U1").strip(),
             (payload.parent_device_id or "").strip() or None, (payload.parent_port or "").strip() or None,
             (payload.serial_number or "").strip() or None, payload.purchase_date or None, payload.maintenance_expiry or None,
+            snmp_ver, snmp_comm,
             now,
         ),
     )
     assert discovery_service is not None
     discovery_service.switch_collector, discovery_service.arp_collectors = discovery_service._build_collectors()
-    discovery_service.log_audit("device_create", "it-admin", sid, f"新增納管設備 {sid} ({role} / {payload.mgmt_ip})", "info")
+    discovery_service.log_audit("device_create", "it-admin", sid, f"新增納管設備 {sid} ({role} / {payload.mgmt_ip} / SNMP:{snmp_ver or 'default'})", "info")
     row = db.fetch_one("SELECT * FROM network_devices WHERE switch_id = ?", (sid,))
     assert row is not None
     row["mgmt_ip"] = str(row["mgmt_ip"])
@@ -1018,16 +1025,25 @@ def update_infra_asset(switch_id: str, payload: InfraAssetUpdateRequest) -> dict
     existing = db.fetch_one("SELECT * FROM network_devices WHERE switch_id = ?", (switch_id,))
     if not existing:
         raise HTTPException(status_code=404, detail=f"找不到設備 {switch_id}")
-    data = payload.model_dump(exclude_none=True)
+    data = payload.model_dump(exclude_unset=True)
+    if "snmp_version" in data:
+        v = (data["snmp_version"] or "").strip().lower()
+        data["snmp_version"] = None if v in ("", "auto", "default") else v
+    if "snmp_community" in data:
+        c = (data["snmp_community"] or "").strip()
+        data["snmp_community"] = c or None
     if data:
         sets = ", ".join(f"{k} = ?" for k in data.keys())
         db.execute(f"UPDATE network_devices SET {sets} WHERE switch_id = ?", (*data.values(), switch_id))
         assert discovery_service is not None
+        if "snmp_version" in data or "snmp_community" in data:
+            discovery_service.switch_collector, discovery_service.arp_collectors = discovery_service._build_collectors()
+        safe_log = {k: ("***" if k == "snmp_community" and v else v) for k, v in data.items()}
         discovery_service.log_audit(
             "asset_update",
             "it-admin",
             switch_id,
-            f"更新設備 {switch_id} 序號/購買日/維護合約：{data}",
+            f"更新設備 {switch_id} 資產/合約/SNMP設定：{safe_log}",
             "info",
         )
     warn_days = int(db.get_setting("contract_warn_days", "60") or "60")

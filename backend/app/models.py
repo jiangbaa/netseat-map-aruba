@@ -92,6 +92,8 @@ class InfraAssetUpdateRequest(BaseModel):
     maintenance_vendor: Optional[str] = None
     maintenance_contract_no: Optional[str] = None
     maintenance_expiry: Optional[str] = None
+    snmp_version: Optional[str] = None
+    snmp_community: Optional[str] = None
 
 
 class ClientReportRequest(BaseModel):
@@ -141,5 +143,7 @@ class DeviceCreateRequest(BaseModel):
     serial_number: Optional[str] = None
     purchase_date: Optional[str] = None
     maintenance_expiry: Optional[str] = None
+    snmp_version: Optional[str] = None
+    snmp_community: Optional[str] = None
 
 

@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS network_devices (
     maintenance_contract_no VARCHAR(64),
     maintenance_expiry  DATE,
     snmp_enabled        BOOLEAN DEFAULT TRUE,
+    snmp_version        VARCHAR(8),
+    snmp_community      VARCHAR(64),
     ssh_enabled         BOOLEAN DEFAULT TRUE,
     rest_api_enabled    BOOLEAN DEFAULT TRUE,
     created_at          TIMESTAMPTZ DEFAULT NOW()
