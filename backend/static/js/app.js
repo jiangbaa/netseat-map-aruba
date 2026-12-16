@@ -1671,10 +1671,12 @@ function initEvents() {
           maintenance_vendor: document.getElementById('editInfraVendor').value.trim() || null,
           maintenance_contract_no: document.getElementById('editInfraContractNo').value.trim() || null,
           maintenance_expiry: document.getElementById('editInfraMaintExp').value || null,
+          snmp_version: document.getElementById('editInfraSnmpVer').value || 'auto',
+          snmp_community: document.getElementById('editInfraSnmpComm').value.trim() || null,
         }),
       });
       infraModal.classList.remove('show');
-      showToast(`已更新 ${id} 序號與維護合約資訊`);
+      showToast(`已更新 ${id} 序號、合約與 SNMP 設定`);
       await loadAllData();
     } catch (err) { showToast(`更新失敗：${err.message}`); }
   };
@@ -1709,6 +1711,8 @@ function initEvents() {
           serial_number: document.getElementById('newDevSn').value.trim() || null,
           purchase_date: document.getElementById('newDevPurchase').value || null,
           maintenance_expiry: document.getElementById('newDevMaintExp').value || null,
+          snmp_version: document.getElementById('newDevSnmpVer').value || 'auto',
+          snmp_community: document.getElementById('newDevSnmpComm').value.trim() || null,
         }),
       });
       addDevModal.classList.remove('show');
@@ -1744,7 +1748,7 @@ function renderAssetsView() {
     <table>
       <thead>
         <tr>
-          <th>合約狀態</th><th>設備 ID / 角色</th><th>型號</th><th>序號 (S/N) / 財編</th>
+          <th>合約狀態</th><th>設備 ID / 角色</th><th>型號 / SNMP</th><th>序號 (S/N) / 財編</th>
           <th>購買日期</th><th>原廠保固</th><th>維護廠商 / 合約編號</th><th>維護到期日 (倒數)</th><th>操作</th>
         </tr>
       </thead>
@@ -1755,11 +1759,12 @@ function renderAssetsView() {
             : d.maintenance_status === 'active' ? ['chip-normal', '有效'] : ['chip-vacant', '未設定'];
           const daysText = d.days_until_expiry === null || d.days_until_expiry === undefined ? '—'
             : (d.days_until_expiry < 0 ? `已逾期 ${Math.abs(d.days_until_expiry)} 天` : `剩餘 ${d.days_until_expiry} 天`);
+          const snmpTag = d.snmp_version ? `SNMPv${esc(d.snmp_version)}` : 'SNMP 預設';
           return `
             <tr>
               <td><span class="status-chip ${stChip[0]}">${stChip[1]}</span></td>
               <td class="mono"><strong>${esc(d.switch_id)}</strong><br/><span style="color:var(--text-muted)">${esc(d.device_role)} · ${esc(d.floor || '—')}</span></td>
-              <td>${esc(d.model)}</td>
+              <td>${esc(d.model)}<br/><span class="mono" style="font-size:11px;color:var(--primary);">${snmpTag} · ${esc(d.mgmt_ip || '')}</span></td>
               <td class="mono">${esc(d.serial_number || '—')}<br/><span style="color:var(--text-muted)">${esc(d.asset_tag || '')}</span></td>
               <td class="mono">${esc(d.purchase_date || '—')}</td>
               <td class="mono">${esc(d.warranty_expiry || '—')}</td>
@@ -1768,7 +1773,7 @@ function renderAssetsView() {
                 ${esc(d.maintenance_expiry || '—')}<br/><span>${daysText}</span>
               </td>
               <td style="white-space:nowrap;">
-                <button class="btn btn-sm" data-edit-infra="${esc(d.switch_id)}">✎ 編輯合約</button>
+                <button class="btn btn-sm" data-edit-infra="${esc(d.switch_id)}">✎ 編輯/SNMP</button>
                 <button class="btn btn-sm btn-danger" data-del-dev="${esc(d.switch_id)}" title="刪除此設備">🗑️</button>
               </td>
             </tr>
@@ -1795,7 +1800,7 @@ function renderAssetsView() {
       const item = infra.items.find(x => x.switch_id === btn.dataset.editInfra);
       if (!item) return;
       document.getElementById('editInfraId').value = item.switch_id;
-      document.getElementById('editInfraTitle').textContent = `編輯設備資產與合約 — ${item.switch_id}`;
+      document.getElementById('editInfraTitle').textContent = `編輯設備資產、合約與 SNMP — ${item.switch_id}`;
       document.getElementById('editInfraSn').value = item.serial_number || '';
       document.getElementById('editInfraTag').value = item.asset_tag || '';
       document.getElementById('editInfraPurchase').value = item.purchase_date || '';
@@ -1803,6 +1808,8 @@ function renderAssetsView() {
       document.getElementById('editInfraVendor').value = item.maintenance_vendor || '';
       document.getElementById('editInfraContractNo').value = item.maintenance_contract_no || '';
       document.getElementById('editInfraMaintExp').value = item.maintenance_expiry || '';
+      document.getElementById('editInfraSnmpVer').value = item.snmp_version || 'auto';
+      document.getElementById('editInfraSnmpComm').value = item.snmp_community || '';
       document.getElementById('editInfraModal').classList.add('show');
     };
   });

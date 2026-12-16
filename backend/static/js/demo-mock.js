@@ -480,6 +480,8 @@
         serial_number: body.serial_number || null,
         purchase_date: body.purchase_date || null,
         maintenance_expiry: body.maintenance_expiry || null,
+        snmp_version: body.snmp_version === 'auto' ? null : (body.snmp_version || null),
+        snmp_community: body.snmp_community || null,
       };
       const idx = store.devices.findIndex(d => d.switch_id === sid);
       if (idx >= 0) Object.assign(store.devices[idx], dev);
@@ -670,9 +672,9 @@
       const id = decodeURIComponent(infraPatchMatch[1]);
       const dev = store.devices.find(d => d.switch_id === id);
       if (!dev) throw new Error('找不到指定設備');
-      const fields = ['serial_number', 'asset_tag', 'purchase_date', 'warranty_expiry', 'maintenance_vendor', 'maintenance_contract_no', 'maintenance_expiry'];
-      fields.forEach(k => { if (body[k] !== undefined) dev[k] = body[k]; });
-      addLog('infra_asset_update', 'demo-user', id, `更新設備資產與合約資訊（序號 ${dev.serial_number || '—'} / 維護到期 ${dev.maintenance_expiry || '—'}）`);
+      const fields = ['serial_number', 'asset_tag', 'purchase_date', 'warranty_expiry', 'maintenance_vendor', 'maintenance_contract_no', 'maintenance_expiry', 'snmp_version', 'snmp_community'];
+      fields.forEach(k => { if (body[k] !== undefined) dev[k] = body[k] === 'auto' ? null : body[k]; });
+      addLog('infra_asset_update', 'demo-user', id, `更新設備資產、合約與 SNMP 設定（序號 ${dev.serial_number || '—'} / SNMP:${dev.snmp_version || '預設'}）`);
       return enrichInfraContract(dev);
     }
 

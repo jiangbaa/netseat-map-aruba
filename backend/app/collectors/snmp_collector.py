@@ -31,7 +31,10 @@ STANDARD_OIDS = {
     "ipNetToMediaPhysAddress": "1.3.6.1.2.1.4.22.1.2",
 }
 
-PHYS_PORT_RE = re.compile(r"^(\d+/\d+/\d+|(Gi|Fa|Te|Tw|Eth|Ethernet|ge-|xe-|et-)\S+)$", re.IGNORECASE)
+PHYS_PORT_RE = re.compile(
+    r"^(\d+/\d+/\d+|\d+/\d+|\d{1,3}|[A-H]\d{1,2}|(Gi|Fa|Te|Tw|Eth|Ethernet|ge-|xe-|et-|port)\S+)$",
+    re.IGNORECASE,
+)
 
 
 def is_snmp_configured() -> bool:
@@ -45,10 +48,14 @@ def is_snmp_configured() -> bool:
     ) or bool(settings.snmp_community.strip())
 
 
-def _build_snmp_base_args(host: str, dev: dict[str, Any] | None = None) -> list[str]:
+def _build_snmp_base_args(host: str, dev: dict[str, Any] | None = None, force_version: str | None = None) -> list[str]:
     dev = dev or {}
-    ver = str(dev.get("snmp_version") or settings.snmp_version or "3").lower()
-    use_v2c = ver in ("2", "2c") or (not settings.snmp_v3_user.strip() and bool(settings.snmp_community.strip()))
+    dev_ver = str(force_version or dev.get("snmp_version") or "").strip().lower()
+    if dev_ver in ("", "auto", "default"):
+        ver = str(settings.snmp_version or "3").lower()
+    else:
+        ver = dev_ver
+    use_v2c = ver in ("2", "2c") or (not settings.snmp_v3_user.strip() and bool(dev.get("snmp_community") or settings.snmp_community.strip()))
 
     bin_name = "snmpbulkwalk" if shutil.which("snmpbulkwalk") else "snmpwalk"
     if not shutil.which(bin_name):
@@ -78,9 +85,16 @@ def _build_snmp_base_args(host: str, dev: dict[str, Any] | None = None) -> list[
 
 
 def snmp_walk_oid(host: str, oid: str, dev: dict[str, Any] | None = None, required: bool = False) -> dict[str, str]:
-    """執行 snmpbulkwalk 並回傳 {oid_suffix: value}。"""
-    cmd = _build_snmp_base_args(host, dev) + [oid]
+    """執行 snmpbulkwalk 並回傳 {oid_suffix: value}；若設為 auto 且 v3 失敗時可自動嘗試 v2c。"""
+    dev_dict = dev or {}
+    cmd = _build_snmp_base_args(host, dev_dict) + [oid]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+    if proc.returncode != 0:
+        dev_ver = str(dev_dict.get("snmp_version") or "").strip().lower()
+        has_v2c_fallback = bool(dev_dict.get("snmp_community") or settings.snmp_community.strip())
+        if dev_ver in ("", "auto", "default") and "-v3" in cmd and has_v2c_fallback:
+            cmd_v2 = _build_snmp_base_args(host, dev_dict, force_version="2c") + [oid]
+            proc = subprocess.run(cmd_v2, capture_output=True, text=True, timeout=25)
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()
         if required:

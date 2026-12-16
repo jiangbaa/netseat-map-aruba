@@ -310,9 +310,20 @@
           <div class="form-row"><label>維護合約編號</label><input id="editInfraContractNo" type="text" /></div>
           <div class="form-row"><label>維護合約到期日</label><input id="editInfraMaintExp" type="date" /></div>
         </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="form-row">
+            <label>SNMP 輪詢版本</label>
+            <select id="editInfraSnmpVer">
+              <option value="auto">跟隨系統預設 (.env)</option>
+              <option value="3">SNMPv3 (SHA256/AES256)</option>
+              <option value="2c">SNMPv2c (Community)</option>
+            </select>
+          </div>
+          <div class="form-row"><label>SNMPv2c Community（選填）</label><input id="editInfraSnmpComm" type="text" placeholder="例如: public（留空用 .env）" /></div>
+        </div>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
           <button id="btnCancelInfraModal" class="btn">取消</button>
-          <button id="btnSaveInfraModal" class="btn btn-primary">儲存資產與合約</button>
+          <button id="btnSaveInfraModal" class="btn btn-primary">儲存資產與設定</button>
         </div>
       </div>
     </div>
@@ -380,7 +391,7 @@
 
   <!-- 新增網路設備 / 伺服器 Modal -->
   <div id="addDeviceModal" class="modal-backdrop">
-    <div class="modal-card" style="max-width:520px;">
+    <div class="modal-card" style="max-width:540px;">
       <div class="card-header">
         <h3 class="card-title">新增納管網路設備 / 伺服器</h3>
         <button id="btnCloseAddDevModal" class="btn btn-sm">✕</button>
@@ -404,13 +415,24 @@
           <div class="form-row">
             <label>採集驅動 / 廠牌</label>
             <select id="newDevVendor">
-              <option value="aruba_aoscx">Aruba AOS-CX (SSH / REST)</option>
-              <option value="cisco_ios">Cisco IOS / IOS-XE (SSH)</option>
-              <option value="palo_alto">Firewall (API)</option>
+              <option value="aruba_aoscx">Aruba AOS-CX (SNMP / SSH)</option>
+              <option value="cisco_ios">Cisco / 標準網管交換器 (SNMP / SSH)</option>
+              <option value="palo_alto">Firewall (SNMP / API)</option>
               <option value="server">Server / Host</option>
               <option value="wireless_ap">Wireless AP</option>
             </select>
           </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="form-row">
+            <label>SNMP 輪詢版本</label>
+            <select id="newDevSnmpVer">
+              <option value="auto">跟隨系統預設 (.env)</option>
+              <option value="3">SNMPv3 (SHA256/AES256)</option>
+              <option value="2c">SNMPv2c (Community)</option>
+            </select>
+          </div>
+          <div class="form-row"><label>SNMPv2c Community（選填）</label><input id="newDevSnmpComm" type="text" placeholder="例如: public（使用 v2c 時填寫）" /></div>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
           <div class="form-row"><label>設備型號</label><input id="newDevModel" type="text" placeholder="例如: Core Switch 24P 10G" /></div>

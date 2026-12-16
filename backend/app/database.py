@@ -60,6 +60,8 @@ CREATE TABLE IF NOT EXISTS network_devices (
     maintenance_contract_no TEXT,
     maintenance_expiry TEXT,
     snmp_enabled INTEGER DEFAULT 1,
+    snmp_version TEXT,
+    snmp_community TEXT,
     ssh_enabled INTEGER DEFAULT 1,
     rest_api_enabled INTEGER DEFAULT 1,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -297,17 +299,21 @@ class Database:
         conn.executemany(sql, [tuple(r[c] for c in cols) for r in rows])
 
     def init_mock_sqlite_if_empty(self) -> None:
-        """本地 SQLite 模式下自動建立資料表；若為舊版 schema 或空庫則自動重建並匯入完整企業環境資料。"""
+        """啟動時自動執行 PostgreSQL 欄位無痛升級；本地 SQLite 模式下自動建立資料表並匯入展示資料。"""
         if self.is_postgres:
+            with self.connection() as conn:
+                cur = conn.cursor()
+                cur.execute("ALTER TABLE network_devices ADD COLUMN IF NOT EXISTS snmp_version VARCHAR(8)")
+                cur.execute("ALTER TABLE network_devices ADD COLUMN IF NOT EXISTS snmp_community VARCHAR(64)")
             return
         with self.connection() as conn:
-            # 檢查是否為舊版結構（缺少 device_history 或 rack_count），若是則升級重建 mock DB
+            # 檢查是否為舊版結構，若是則升級重建 mock DB
             existing_tables = {
                 r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             }
             if "floorplans" in existing_tables:
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(network_devices)").fetchall()}
-                if "maintenance_expiry" not in cols or "client_assets" not in existing_tables:
+                if "maintenance_expiry" not in cols or "snmp_version" not in cols or "client_assets" not in existing_tables:
                     conn.execute("PRAGMA foreign_keys = OFF;")
                     for t in list(existing_tables):
                         if not t.startswith("sqlite_"):
