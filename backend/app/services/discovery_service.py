@@ -355,7 +355,7 @@ class DiscoveryService:
             synced_count = sync_res.get("synced_devices", 0)
 
         switches = self.db.fetch_all(
-            "SELECT switch_id, hostname, mgmt_ip, vendor, device_role, device_status FROM network_devices "
+            "SELECT switch_id, hostname, mgmt_ip, vendor, device_role, device_status, floor, idf_room FROM network_devices "
             "WHERE device_role IN ('core_switch', 'access_switch') ORDER BY device_role, switch_id"
         )
 
@@ -508,6 +508,11 @@ class DiscoveryService:
                         new_value=str(ip_addr),
                     )
 
+                resolved_role = (
+                    "ap"
+                    if port.lldp_device_type == "Wireless AP"
+                    else (prev.get("port_role") or ("trunk" if sw["device_role"] == "core_switch" else "access"))
+                )
                 self.db.execute(
                     """
                     INSERT INTO active_bindings (
@@ -517,9 +522,10 @@ class DiscoveryService:
                         quarantined, anomaly_flag, anomaly_reason, last_seen
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT (switch_id, switch_port) DO UPDATE SET
+                        port_role = CASE WHEN EXCLUDED.port_role = 'ap' THEN 'ap' ELSE active_bindings.port_role END,
                         mac_address = EXCLUDED.mac_address,
                         mac_vendor = COALESCE(EXCLUDED.mac_vendor, active_bindings.mac_vendor),
-                        ip_address = EXCLUDED.ip_address,
+                        ip_address = COALESCE(EXCLUDED.ip_address, active_bindings.ip_address),
                         dhcp_hostname = EXCLUDED.dhcp_hostname,
                         vlan = EXCLUDED.vlan,
                         admin_status = EXCLUDED.admin_status,
@@ -542,11 +548,11 @@ class DiscoveryService:
                     (
                         port.switch_id,
                         port.switch_port,
-                        prev.get("port_role") or ("trunk" if sw["device_role"] == "core_switch" else "access"),
+                        resolved_role,
                         mac_norm,
                         port.mac_vendor,
-                        ip_addr,
-                        dhcp_host,
+                        port.lldp_mgmt_ip or ip_addr,
+                        dhcp_host or port.lldp_neighbor,
                         vlan_val,
                         admin_status,
                         port_status,
@@ -567,6 +573,65 @@ class DiscoveryService:
                     ),
                 )
                 updated_ports += 1
+
+                # 正式模式下若交換器埠位透過 LLDP 偵測到無線 AP，自動寫入/更新至 network_devices 方便納管
+                if not settings.is_mock and port.lldp_device_type == "Wireless AP" and port_status == "up":
+                    raw_ap_name = (port.lldp_neighbor or f"AP-{port.switch_id}-{port.switch_port.split('/')[-1]}").strip()
+                    ap_id = raw_ap_name[:40]
+                    ap_ip = port.lldp_mgmt_ip or ip_addr or "0.0.0.0"
+                    ap_model = "Wireless AP (LLDP)"
+                    if port.lldp_sys_desc:
+                        ap_model = port.lldp_sys_desc.strip()[:120]
+                    self.db.execute(
+                        """INSERT INTO network_devices (
+                            switch_id, hostname, mgmt_ip, vendor, model, os_version,
+                            port_count, uplink_count, port_speed_spec, poe_capable, device_role,
+                            floor, idf_room, rack_name, rack_unit,
+                            parent_device_id, uplink_port, parent_port, device_status,
+                            ap_vlan, ap_mac, led_mode, created_at
+                        ) VALUES (?, ?, ?, 'Wireless AP', ?, 'AP OS', 1, 0, ?, ?, 'wireless_ap', ?, ?, 'Ceiling Mount', '—', ?, 'eth0', ?, 'up', ?, ?, 'normal', ?)
+                        ON CONFLICT (switch_id) DO UPDATE SET
+                            mgmt_ip = CASE WHEN EXCLUDED.mgmt_ip::text <> '0.0.0.0' THEN EXCLUDED.mgmt_ip ELSE network_devices.mgmt_ip END,
+                            model = COALESCE(NULLIF(EXCLUDED.model, 'Wireless AP (LLDP)'), network_devices.model),
+                            floor = COALESCE(EXCLUDED.floor, network_devices.floor),
+                            parent_device_id = EXCLUDED.parent_device_id,
+                            parent_port = EXCLUDED.parent_port,
+                            device_status = 'up',
+                            ap_vlan = COALESCE(EXCLUDED.ap_vlan, network_devices.ap_vlan),
+                            ap_mac = COALESCE(EXCLUDED.ap_mac, network_devices.ap_mac)"""
+                        if self.db.is_postgres
+                        else """INSERT INTO network_devices (
+                            switch_id, hostname, mgmt_ip, vendor, model, os_version,
+                            port_count, uplink_count, port_speed_spec, poe_capable, device_role,
+                            floor, idf_room, rack_name, rack_unit,
+                            parent_device_id, uplink_port, parent_port, device_status,
+                            ap_vlan, ap_mac, led_mode, created_at
+                        ) VALUES (?, ?, ?, 'Wireless AP', ?, 'AP OS', 1, 0, ?, ?, 'wireless_ap', ?, ?, 'Ceiling Mount', '—', ?, 'eth0', ?, 'up', ?, ?, 'normal', ?)
+                        ON CONFLICT (switch_id) DO UPDATE SET
+                            mgmt_ip = CASE WHEN EXCLUDED.mgmt_ip <> '0.0.0.0' THEN EXCLUDED.mgmt_ip ELSE network_devices.mgmt_ip END,
+                            model = COALESCE(NULLIF(EXCLUDED.model, 'Wireless AP (LLDP)'), network_devices.model),
+                            floor = COALESCE(EXCLUDED.floor, network_devices.floor),
+                            parent_device_id = EXCLUDED.parent_device_id,
+                            parent_port = EXCLUDED.parent_port,
+                            device_status = 'up',
+                            ap_vlan = COALESCE(EXCLUDED.ap_vlan, network_devices.ap_vlan),
+                            ap_mac = COALESCE(EXCLUDED.ap_mac, network_devices.ap_mac)""",
+                        (
+                            ap_id,
+                            f"{ap_id.lower()}.local",
+                            ap_ip,
+                            ap_model,
+                            port.speed_mbps or "1000M",
+                            self._bool_val(False),
+                            sw.get("floor"),
+                            f"{sw.get('floor') or 'Office'} Ceiling",
+                            port.switch_id,
+                            port.switch_port,
+                            vlan_val,
+                            mac_norm,
+                            now,
+                        ),
+                    )
 
         # 同步 Zabbix 流量遙測
         zbx_summary = None
@@ -859,3 +924,103 @@ class DiscoveryService:
             "impacted_servers": [{"id": s["switch_id"], "os": s["os_version"], "floor": s["floor"]} for s in impacted_servers],
             "impacted_aps": [{"id": a["switch_id"], "floor": a["floor"], "clients": a["connected_clients"]} for a in impacted_aps],
         }
+
+    def set_ap_led_mode(self, ap_id: str, mode: str, operator: str = "it-admin") -> dict[str, Any]:
+        """切換無線 AP LED 燈模式（blink 閃爍定位 / normal 正常亮燈 / off 關燈模式）。"""
+        norm_mode = mode.strip().lower()
+        if norm_mode not in ("normal", "blink", "off"):
+            raise ValueError("LED 模式僅支援 normal（正常）、blink（閃爍定位）、off（關閉 LED）")
+
+        ap = self.db.fetch_one(
+            "SELECT switch_id, hostname, mgmt_ip, model, floor, parent_device_id, parent_port, led_mode "
+            "FROM network_devices WHERE switch_id = ? AND device_role = 'wireless_ap'",
+            (ap_id,),
+        )
+        if not ap:
+            raise ValueError(f"找不到無線 AP {ap_id}")
+
+        ap_ip = str(ap["mgmt_ip"])
+        if norm_mode == "blink":
+            cli_cmds = ["ap-leds blink"]
+            label = "閃爍定位 (Locate Blink)"
+            preview = [
+                f"# Wireless AP ({ap_id} / {ap_ip}) — LED 閃爍定位模式",
+                "ap-leds blink",
+                "! 或於控制器 CLI：ap-leds ap-name " + ap_id + " blink",
+            ]
+        elif norm_mode == "off":
+            cli_cmds = ["configure terminal", "led-operating-mode off", "end", "commit apply"]
+            label = "關閉 LED（暗燈模式）"
+            preview = [
+                f"# Wireless AP ({ap_id} / {ap_ip}) — 關閉 LED 指示燈",
+                "configure terminal",
+                "  led-operating-mode off",
+                "end",
+                "commit apply",
+            ]
+        else:
+            cli_cmds = ["configure terminal", "led-operating-mode normal", "end", "commit apply", "ap-leds normal"]
+            label = "正常亮燈 (Normal)"
+            preview = [
+                f"# Wireless AP ({ap_id} / {ap_ip}) — 恢復正常 LED 燈號",
+                "configure terminal",
+                "  led-operating-mode normal",
+                "end",
+                "commit apply",
+                "ap-leds normal",
+            ]
+
+        remote_executed = False
+        remote_note = ""
+        if not settings.is_mock and settings.ap_ssh_username and settings.ap_ssh_password and ap_ip not in ("0.0.0.0", ""):
+            try:
+                from netmiko import ConnectHandler
+
+                with ConnectHandler(
+                    device_type="aruba_os",
+                    host=ap_ip,
+                    username=settings.ap_ssh_username,
+                    password=settings.ap_ssh_password,
+                    conn_timeout=8,
+                    auth_timeout=8,
+                    fast_cli=False,
+                ) as conn:
+                    for cmd in cli_cmds:
+                        conn.send_command_timing(cmd)
+                remote_executed = True
+                remote_note = "已透過 SSH 遠端套用至實體 AP"
+            except Exception as exc:
+                remote_note = f"遠端 SSH 連線未成功（{exc}），已記錄狀態並提供 CLI 指令"
+        elif not settings.is_mock:
+            remote_note = "尚未設定 .env 的 AP_SSH_USERNAME/AP_SSH_PASSWORD，已更新系統狀態並提供 CLI 指令"
+        else:
+            remote_note = "模擬模式已切換 LED 狀態"
+
+        prev_mode = ap.get("led_mode") or "normal"
+        self.db.execute("UPDATE network_devices SET led_mode = ? WHERE switch_id = ?", (norm_mode, ap_id))
+        self.record_history(
+            "ap_led_change",
+            f"無線 AP {ap_id} ({ap_ip}) LED 模式由 {prev_mode} 切換為 {norm_mode}（{label}）",
+            switch_id=ap.get("parent_device_id"),
+            switch_port=ap.get("parent_port"),
+            ip_address=ap_ip,
+            old_value=prev_mode,
+            new_value=norm_mode,
+        )
+        self.log_audit(
+            "ap_led_control",
+            operator,
+            ap_id,
+            f"切換無線 AP {ap_id} ({ap_ip}) LED → {label}（{remote_note}）",
+            "info",
+        )
+        return {
+            "status": "success",
+            "ap_id": ap_id,
+            "mgmt_ip": ap_ip,
+            "led_mode": norm_mode,
+            "remote_executed": remote_executed,
+            "message": f"AP {ap_id} LED 已切換為【{label}】— {remote_note}",
+            "commands_preview": preview,
+        }
+

@@ -62,6 +62,9 @@ CREATE TABLE IF NOT EXISTS network_devices (
     snmp_enabled INTEGER DEFAULT 1,
     snmp_version TEXT,
     snmp_community TEXT,
+    led_mode TEXT DEFAULT 'normal',
+    ap_vlan INTEGER,
+    ap_mac TEXT,
     ssh_enabled INTEGER DEFAULT 1,
     rest_api_enabled INTEGER DEFAULT 1,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -305,6 +308,9 @@ class Database:
                 cur = conn.cursor()
                 cur.execute("ALTER TABLE network_devices ADD COLUMN IF NOT EXISTS snmp_version VARCHAR(8)")
                 cur.execute("ALTER TABLE network_devices ADD COLUMN IF NOT EXISTS snmp_community VARCHAR(64)")
+                cur.execute("ALTER TABLE network_devices ADD COLUMN IF NOT EXISTS led_mode VARCHAR(16) DEFAULT 'normal'")
+                cur.execute("ALTER TABLE network_devices ADD COLUMN IF NOT EXISTS ap_vlan INTEGER")
+                cur.execute("ALTER TABLE network_devices ADD COLUMN IF NOT EXISTS ap_mac VARCHAR(32)")
             return
         with self.connection() as conn:
             # 檢查是否為舊版結構，若是則升級重建 mock DB
@@ -313,7 +319,7 @@ class Database:
             }
             if "floorplans" in existing_tables:
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(network_devices)").fetchall()}
-                if "maintenance_expiry" not in cols or "snmp_version" not in cols or "client_assets" not in existing_tables:
+                if "maintenance_expiry" not in cols or "snmp_version" not in cols or "led_mode" not in cols or "client_assets" not in existing_tables:
                     conn.execute("PRAGMA foreign_keys = OFF;")
                     for t in list(existing_tables):
                         if not t.startswith("sqlite_"):

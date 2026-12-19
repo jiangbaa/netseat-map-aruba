@@ -55,6 +55,9 @@ CREATE TABLE IF NOT EXISTS network_devices (
     snmp_enabled        BOOLEAN DEFAULT TRUE,
     snmp_version        VARCHAR(8),
     snmp_community      VARCHAR(64),
+    led_mode            VARCHAR(16) DEFAULT 'normal',
+    ap_vlan             INTEGER,
+    ap_mac              VARCHAR(32),
     ssh_enabled         BOOLEAN DEFAULT TRUE,
     rest_api_enabled    BOOLEAN DEFAULT TRUE,
     created_at          TIMESTAMPTZ DEFAULT NOW()

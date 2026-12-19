@@ -482,6 +482,9 @@
         maintenance_expiry: body.maintenance_expiry || null,
         snmp_version: body.snmp_version === 'auto' ? null : (body.snmp_version || null),
         snmp_community: body.snmp_community || null,
+        ap_vlan: body.ap_vlan || null,
+        ap_mac: body.ap_mac || null,
+        led_mode: 'normal',
       };
       const idx = store.devices.findIndex(d => d.switch_id === sid);
       if (idx >= 0) Object.assign(store.devices[idx], dev);
@@ -752,6 +755,83 @@
       return { status: 'ok', asset: record };
     }
 
+    // Module 7: Wireless AP Monitoring, Architecture & LED Locate Control
+    if (cleanPath === '/api/aps' && method === 'GET') {
+      const devById = Object.fromEntries(store.devices.map(d => [d.switch_id, d]));
+      const aps = store.devices.filter(d => d.device_role === 'wireless_ap').map(ap => {
+        const pDev = ap.parent_device_id ? devById[ap.parent_device_id] : null;
+        const b = store.bindings.find(x => x.switch_id === ap.parent_device_id && x.switch_port === ap.parent_port) || null;
+        const portStatus = b ? b.port_status : (ap.device_status === 'up' ? 'up' : 'down');
+        const effStatus = (ap.device_status === 'down' || portStatus === 'down' || portStatus === 'admin-down') ? 'down' : 'up';
+        return {
+          ap_id: ap.switch_id,
+          ap_name: ap.switch_id,
+          hostname: ap.hostname || ap.switch_id,
+          mgmt_ip: ap.mgmt_ip,
+          mac_address: (b && b.mac_address) || ap.ap_mac || null,
+          vlan: (b && b.vlan != null) ? b.vlan : (ap.ap_vlan ?? 60),
+          model: ap.model || 'Enterprise Wi-Fi AP (Demo)',
+          os_version: ap.os_version || 'AP OS',
+          floor: ap.floor || (pDev ? pDev.floor : null),
+          location: ap.idf_room || '—',
+          serial_number: ap.serial_number || null,
+          device_status: effStatus,
+          led_mode: ap.led_mode || 'normal',
+          connected_clients: ap.connected_clients || 0,
+          parent_switch_id: ap.parent_device_id || null,
+          parent_switch_ip: pDev ? pDev.mgmt_ip : null,
+          parent_switch_model: pDev ? pDev.model : null,
+          parent_port: ap.parent_port || null,
+          port_status: portStatus,
+          speed_mbps: (b && b.speed_mbps) || ap.port_speed_spec || '2.5G',
+          poe_status: (b && b.poe_status) || (effStatus === 'up' ? 'delivering' : 'off'),
+          poe_watts: (b && b.poe_watts) || 0,
+          rx_mbps: (b && b.rx_mbps) || 0,
+          tx_mbps: (b && b.tx_mbps) || 0,
+          last_seen: (b && b.last_seen) || nowIso(0),
+        };
+      });
+      const cores = store.devices.filter(d => d.device_role === 'core_switch').map(d => ({
+        switch_id: d.switch_id, mgmt_ip: d.mgmt_ip, model: d.model, floor: d.floor, device_status: d.device_status,
+      }));
+      const switches = store.devices.filter(d => d.device_role === 'access_switch').map(d => ({
+        switch_id: d.switch_id, mgmt_ip: d.mgmt_ip, model: d.model, floor: d.floor,
+        parent_device_id: d.parent_device_id, parent_port: d.parent_port, device_status: d.device_status,
+        ap_count: aps.filter(a => a.parent_switch_id === d.switch_id).length,
+      }));
+      return {
+        summary: {
+          total: aps.length,
+          up: aps.filter(x => x.device_status === 'up').length,
+          down: aps.filter(x => x.device_status !== 'up').length,
+          led_blinking: aps.filter(x => x.led_mode === 'blink').length,
+          led_off: aps.filter(x => x.led_mode === 'off').length,
+          total_clients: aps.reduce((a, b) => a + (b.connected_clients || 0), 0),
+          total_poe_watts: Number(aps.reduce((a, b) => a + (b.poe_watts || 0), 0).toFixed(1)),
+        },
+        items: aps,
+        cores,
+        switches,
+      };
+    }
+
+    const apLedMatch = cleanPath.match(/^\/api\/aps\/([^/]+)\/led$/);
+    if (apLedMatch && method === 'POST') {
+      const apId = decodeURIComponent(apLedMatch[1]);
+      const ap = store.devices.find(d => d.switch_id === apId && d.device_role === 'wireless_ap');
+      if (!ap) throw new Error(`找不到無線 AP ${apId}`);
+      const mode = String(body.mode || 'normal').toLowerCase();
+      ap.led_mode = mode;
+      const labels = { blink: '閃爍定位 (Locate Blink)', off: '關閉 LED（暗燈模式）', normal: '正常亮燈 (Normal)' };
+      const preview = mode === 'blink'
+        ? [`# Wireless AP (${apId} / ${ap.mgmt_ip})`, 'ap-leds blink', `! 或於控制器：ap-leds ap-name ${apId} blink`]
+        : mode === 'off'
+          ? [`# Wireless AP (${apId} / ${ap.mgmt_ip})`, 'configure terminal', '  led-operating-mode off', 'end', 'commit apply']
+          : [`# Wireless AP (${apId} / ${ap.mgmt_ip})`, 'configure terminal', '  led-operating-mode normal', 'end', 'commit apply', 'ap-leds normal'];
+      addLog('ap_led_control', 'demo-user', apId, `[靜態展示] 切換無線 AP ${apId} LED → ${labels[mode] || mode}`);
+      return { status: 'success', ap_id: apId, mgmt_ip: ap.mgmt_ip, led_mode: mode, remote_executed: false, message: `[靜態展示] AP ${apId} LED 已切換為【${labels[mode] || mode}】`, commands_preview: preview };
+    }
+
     throw new Error(`Unsupported static demo route: ${method} ${cleanPath}`);
   }
 
@@ -771,6 +851,13 @@
       else if (kind === 'history') downloadCsv(store.history, ['created_at', 'event_type', 'seat_id', 'switch_id', 'switch_port', 'old_value', 'new_value', 'detail'], 'netseat_history_demo.csv');
       else if (kind === 'infra') downloadCsv(store.devices.map(enrichInfraContract), ['switch_id', 'device_role', 'floor', 'model', 'serial_number', 'asset_tag', 'purchase_date', 'warranty_expiry', 'maintenance_vendor', 'maintenance_contract_no', 'maintenance_expiry', 'days_until_expiry', 'maintenance_status'], 'netseat_infra_contracts_demo.csv');
       else if (kind === 'clients') downloadCsv(store.clientAssets, ['asset_id', 'hostname', 'floor', 'seat_id', 'emp_name', 'dept', 'manufacturer', 'model', 'serial_number', 'os_name', 'cpu_model', 'cpu_cores', 'ram_gb', 'storage_summary', 'disk_type', 'disk_health_status', 'disk_health_pct', 'disk_temp_c', 'disk_bad_sectors', 'disk_power_on_hours', 'report_source', 'disk_detail'], 'netseat_client_inventory_demo.csv');
+      else if (kind === 'aps') {
+        const aps = store.devices.filter(d => d.device_role === 'wireless_ap').map(ap => {
+          const b = store.bindings.find(x => x.switch_id === ap.parent_device_id && x.switch_port === ap.parent_port) || {};
+          return { ap_id: ap.switch_id, hostname: ap.hostname, device_status: ap.device_status, mgmt_ip: ap.mgmt_ip, mac_address: b.mac_address || ap.ap_mac || '', vlan: b.vlan ?? ap.ap_vlan ?? 60, model: ap.model, floor: ap.floor, location: ap.idf_room, parent_switch_id: ap.parent_device_id, parent_port: ap.parent_port, speed_mbps: b.speed_mbps || ap.port_speed_spec, poe_watts: b.poe_watts || 0, connected_clients: ap.connected_clients || 0, led_mode: ap.led_mode || 'normal', serial_number: ap.serial_number || '' };
+        });
+        downloadCsv(aps, ['ap_id', 'hostname', 'device_status', 'mgmt_ip', 'mac_address', 'vlan', 'model', 'floor', 'location', 'parent_switch_id', 'parent_port', 'speed_mbps', 'poe_watts', 'connected_clients', 'led_mode', 'serial_number'], 'netseat_wireless_aps_demo.csv');
+      }
       else downloadCsv(store.logs, ['created_at', 'severity', 'event_type', 'operator', 'target_ref', 'detail'], 'netseat_logs_demo.csv');
     },
   };
