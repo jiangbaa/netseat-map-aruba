@@ -27,6 +27,8 @@ STANDARD_OIDS = {
     "dot1qPvid": "1.3.6.1.2.1.17.7.1.4.5.1.1",
     "lldpLocPortId": "1.0.8802.1.1.2.1.3.7.1.3",
     "lldpRemSysName": "1.0.8802.1.1.2.1.4.1.1.9",
+    "lldpRemSysDesc": "1.0.8802.1.1.2.1.4.1.1.10",
+    "lldpRemManAddrIfId": "1.0.8802.1.1.2.1.4.2.1.4",
     "pethPsePortDetectionStatus": "1.3.6.1.2.1.105.1.1.1.6",
     "ipNetToMediaPhysAddress": "1.3.6.1.2.1.4.22.1.2",
 }
@@ -155,6 +157,8 @@ class SnmpSwitchCollector(SwitchCollector):
         pvid_map = snmp_walk_oid(host, STANDARD_OIDS["dot1qPvid"], dev)
         lldp_loc = snmp_walk_oid(host, STANDARD_OIDS["lldpLocPortId"], dev)
         lldp_rem = snmp_walk_oid(host, STANDARD_OIDS["lldpRemSysName"], dev)
+        lldp_desc = snmp_walk_oid(host, STANDARD_OIDS["lldpRemSysDesc"], dev)
+        lldp_man = snmp_walk_oid(host, STANDARD_OIDS["lldpRemManAddrIfId"], dev)
         poe_map = snmp_walk_oid(host, STANDARD_OIDS["pethPsePortDetectionStatus"], dev)
 
         # 建立 bridgePort -> ifIndex 與 ifIndex -> portName 對照
@@ -185,15 +189,29 @@ class SnmpSwitchCollector(SwitchCollector):
                 if_idx = bridge_to_if.get(br_port, br_port)
                 pvid_by_if[if_idx] = int(val)
 
-        # LLDP 鄰居對照（lldpRemSysName suffix = "<timeMark>.<locPortNum>.<remIdx>"）
+        # LLDP 鄰居對照（名稱、系統描述、管理 IP）
         lldp_by_port: dict[str, str] = {}
+        lldp_desc_by_port: dict[str, str] = {}
+        lldp_ip_by_port: dict[str, str] = {}
         for suffix, rem_name in lldp_rem.items():
             segs = suffix.split(".")
             if len(segs) >= 2 and rem_name:
-                loc_num = segs[1]
-                loc_port = lldp_loc.get(loc_num, "")
+                loc_port = lldp_loc.get(segs[1], "")
                 if loc_port:
                     lldp_by_port[loc_port] = rem_name
+        for suffix, desc_val in lldp_desc.items():
+            segs = suffix.split(".")
+            if len(segs) >= 2 and desc_val:
+                loc_port = lldp_loc.get(segs[1], "")
+                if loc_port:
+                    lldp_desc_by_port[loc_port] = desc_val
+        for suffix in lldp_man.keys():
+            # suffix: <timeMark>.<locPortNum>.<remIdx>.<addrSubtype=1>.<addrLen=4>.<ip1>.<ip2>.<ip3>.<ip4>
+            segs = suffix.split(".")
+            if len(segs) >= 9 and segs[3] == "1" and segs[4] == "4":
+                loc_port = lldp_loc.get(segs[1], "")
+                if loc_port:
+                    lldp_ip_by_port[loc_port] = ".".join(segs[5:9])
 
         # PoE 狀態（suffix = "<group>.<portNum>" -> 3=delivering, 2=searching）
         poe_by_portnum: dict[str, str] = {}
@@ -225,9 +243,15 @@ class SnmpSwitchCollector(SwitchCollector):
             mac_addr, fdb_vlan = mac_by_if.get(if_idx, (None, None))
             vlan_id = fdb_vlan or pvid_by_if.get(if_idx)
             neighbor = lldp_by_port.get(port_name)
+            sys_desc = lldp_desc_by_port.get(port_name)
+            mgmt_ip = lldp_ip_by_port.get(port_name)
             p_tail = port_name.split("/")[-1]
             poe_status = poe_by_portnum.get(p_tail, "off")
-            dev_type = NetmikoSwitchCollector._classify_lldp(neighbor, poe_status)
+            combined_lldp = f"{neighbor or ''} {sys_desc or ''}".lower()
+            if any(k in combined_lldp for k in ("arubaos (model:", "instant", "access point", "wireless ap", "iap-", "ap-", "uap", "ruckus", "meraki mr")):
+                dev_type = "Wireless AP"
+            else:
+                dev_type = NetmikoSwitchCollector._classify_lldp(neighbor, poe_status)
 
             results.append(
                 PortTelemetry(
@@ -240,8 +264,10 @@ class SnmpSwitchCollector(SwitchCollector):
                     mac_address=mac_addr,
                     lldp_device_type=dev_type,
                     lldp_neighbor=neighbor,
+                    lldp_sys_desc=sys_desc,
+                    lldp_mgmt_ip=mgmt_ip,
                     poe_status=poe_status,
-                    poe_watts=5.0 if poe_status == "delivering" else 0.0,
+                    poe_watts=15.0 if (poe_status == "delivering" and dev_type == "Wireless AP") else (5.0 if poe_status == "delivering" else 0.0),
                 )
             )
         return results

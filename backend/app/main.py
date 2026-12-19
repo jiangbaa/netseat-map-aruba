@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from .config import settings
 from .database import db
 from .models import (
+    ApLedControlRequest,
     ClientReportRequest,
     DeviceCreateRequest,
     DeviceStatusSimRequest,
@@ -747,8 +748,8 @@ def create_network_device(payload: DeviceCreateRequest) -> dict[str, Any]:
             switch_id, hostname, mgmt_ip, vendor, model, port_count, uplink_count,
             poe_capable, device_role, floor, idf_room, rack_name, rack_unit,
             parent_device_id, parent_port, serial_number, purchase_date, maintenance_expiry,
-            snmp_version, snmp_community, device_status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'up', ?)
+            snmp_version, snmp_community, ap_vlan, ap_mac, led_mode, device_status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'normal', 'up', ?)
         ON CONFLICT (switch_id) DO UPDATE SET
             hostname = EXCLUDED.hostname,
             mgmt_ip = EXCLUDED.mgmt_ip,
@@ -768,7 +769,9 @@ def create_network_device(payload: DeviceCreateRequest) -> dict[str, Any]:
             purchase_date = COALESCE(EXCLUDED.purchase_date, network_devices.purchase_date),
             maintenance_expiry = COALESCE(EXCLUDED.maintenance_expiry, network_devices.maintenance_expiry),
             snmp_version = EXCLUDED.snmp_version,
-            snmp_community = EXCLUDED.snmp_community""",
+            snmp_community = EXCLUDED.snmp_community,
+            ap_vlan = COALESCE(EXCLUDED.ap_vlan, network_devices.ap_vlan),
+            ap_mac = COALESCE(EXCLUDED.ap_mac, network_devices.ap_mac)""",
         (
             sid, hostname, payload.mgmt_ip.strip(), payload.vendor.strip(), payload.model.strip(),
             payload.port_count, payload.uplink_count,
@@ -777,7 +780,7 @@ def create_network_device(payload: DeviceCreateRequest) -> dict[str, Any]:
             (payload.rack_name or "Rack-01").strip(), (payload.rack_unit or "U1").strip(),
             (payload.parent_device_id or "").strip() or None, (payload.parent_port or "").strip() or None,
             (payload.serial_number or "").strip() or None, payload.purchase_date or None, payload.maintenance_expiry or None,
-            snmp_ver, snmp_comm,
+            snmp_ver, snmp_comm, payload.ap_vlan, (payload.ap_mac or "").strip().lower() or None,
             now,
         ),
     )
@@ -788,6 +791,139 @@ def create_network_device(payload: DeviceCreateRequest) -> dict[str, Any]:
     assert row is not None
     row["mgmt_ip"] = str(row["mgmt_ip"])
     return {"status": "ok", "device": row}
+
+
+@app.get("/api/aps")
+def list_wireless_aps(
+    floor: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """列出所有納管無線基地台 (Wireless AP) 監控清單，含連接交換器/埠位、IP、VLAN、PoE、LED 定位狀態與架構拓撲資料。"""
+    all_devs = db.fetch_all("SELECT * FROM network_devices")
+    dev_by_id = {d["switch_id"]: d for d in all_devs}
+    aps_raw = [d for d in all_devs if d.get("device_role") == "wireless_ap"]
+    aps_raw.sort(key=lambda d: (FLOOR_ORDER.get(d.get("floor") or "", 99), d.get("floor") or "", d["switch_id"]))
+
+    items: list[dict[str, Any]] = []
+    for ap in aps_raw:
+        parent_id = ap.get("parent_device_id")
+        parent_port = ap.get("parent_port")
+        parent_dev = dev_by_id.get(parent_id) if parent_id else None
+        port_row = (
+            db.fetch_one(
+                "SELECT * FROM active_bindings WHERE switch_id = ? AND switch_port = ?",
+                (parent_id, parent_port),
+            )
+            if parent_id and parent_port
+            else None
+        )
+        port_status = port_row["port_status"] if port_row else ("up" if ap.get("device_status") == "up" else "down")
+        effective_status = "down" if (ap.get("device_status") == "down" or port_status in ("down", "admin-down")) else "up"
+        vlan_val = (port_row.get("vlan") if port_row and port_row.get("vlan") is not None else ap.get("ap_vlan"))
+        mac_val = (str(port_row["mac_address"]) if port_row and port_row.get("mac_address") else ap.get("ap_mac"))
+        ip_val = str(ap["mgmt_ip"]) if ap.get("mgmt_ip") and str(ap["mgmt_ip"]) != "0.0.0.0" else (str(port_row["ip_address"]) if port_row and port_row.get("ip_address") else "0.0.0.0")
+
+        items.append(
+            {
+                "ap_id": ap["switch_id"],
+                "ap_name": ap["switch_id"],
+                "hostname": ap.get("hostname") or ap["switch_id"],
+                "mgmt_ip": ip_val,
+                "mac_address": mac_val,
+                "vlan": vlan_val,
+                "model": ap.get("model") or "Wireless AP",
+                "os_version": ap.get("os_version") or "AP OS",
+                "floor": ap.get("floor") or (parent_dev.get("floor") if parent_dev else None),
+                "location": ap.get("idf_room") or "—",
+                "serial_number": ap.get("serial_number"),
+                "device_status": effective_status,
+                "led_mode": (ap.get("led_mode") or "normal").lower(),
+                "connected_clients": int(ap.get("connected_clients") or 0),
+                "parent_switch_id": parent_id,
+                "parent_switch_ip": str(parent_dev["mgmt_ip"]) if parent_dev and parent_dev.get("mgmt_ip") else None,
+                "parent_switch_model": parent_dev.get("model") if parent_dev else None,
+                "parent_port": parent_port,
+                "port_status": port_status,
+                "speed_mbps": (port_row.get("speed_mbps") if port_row else None) or ap.get("port_speed_spec") or "1000M",
+                "poe_status": (port_row.get("poe_status") if port_row else "delivering" if effective_status == "up" else "off"),
+                "poe_watts": float(port_row.get("poe_watts") or 0.0) if port_row else 0.0,
+                "rx_mbps": float(port_row.get("rx_mbps") or 0.0) if port_row else 0.0,
+                "tx_mbps": float(port_row.get("tx_mbps") or 0.0) if port_row else 0.0,
+                "last_seen": str(port_row["last_seen"]) if port_row and port_row.get("last_seen") else str(ap.get("created_at") or ""),
+            }
+        )
+
+    summary = {
+        "total": len(items),
+        "up": sum(1 for x in items if x["device_status"] == "up"),
+        "down": sum(1 for x in items if x["device_status"] != "up"),
+        "led_blinking": sum(1 for x in items if x["led_mode"] == "blink"),
+        "led_off": sum(1 for x in items if x["led_mode"] == "off"),
+        "total_clients": sum(x["connected_clients"] for x in items),
+        "total_poe_watts": round(sum(x["poe_watts"] for x in items), 1),
+    }
+
+    filtered = items
+    if floor and floor != "all":
+        filtered = [x for x in filtered if x.get("floor") == floor]
+    if status and status != "all":
+        if status == "blink":
+            filtered = [x for x in filtered if x["led_mode"] == "blink"]
+        elif status == "off":
+            filtered = [x for x in filtered if x["led_mode"] == "off"]
+        else:
+            filtered = [x for x in filtered if x["device_status"] == status]
+    if q:
+        needle = q.strip().lower()
+        filtered = [
+            x for x in filtered
+            if any(
+                needle in str(x.get(f) or "").lower()
+                for f in ("ap_id", "hostname", "mgmt_ip", "mac_address", "vlan", "model", "floor", "location", "parent_switch_id", "parent_port", "serial_number")
+            )
+        ]
+
+    # 架構圖節點資料：Core -> Access Switch -> AP
+    cores = [
+        {"switch_id": d["switch_id"], "mgmt_ip": str(d["mgmt_ip"]), "model": d["model"], "floor": d.get("floor"), "device_status": d["device_status"]}
+        for d in all_devs if d.get("device_role") == "core_switch"
+    ]
+    switches = [
+        {
+            "switch_id": d["switch_id"],
+            "mgmt_ip": str(d["mgmt_ip"]),
+            "model": d["model"],
+            "floor": d.get("floor"),
+            "parent_device_id": d.get("parent_device_id"),
+            "parent_port": d.get("parent_port"),
+            "device_status": d["device_status"],
+            "ap_count": sum(1 for a in items if a["parent_switch_id"] == d["switch_id"]),
+        }
+        for d in all_devs if d.get("device_role") == "access_switch"
+    ]
+    return {"summary": summary, "items": filtered, "cores": cores, "switches": switches}
+
+
+@app.post("/api/aps/{ap_id}/led")
+def control_ap_led(ap_id: str, payload: ApLedControlRequest) -> dict[str, Any]:
+    """控制無線 AP LED 燈狀態（blink 閃爍定位 / normal 正常亮燈 / off 關燈模式），方便維運人員實體查詢 AP 位置。"""
+    assert discovery_service is not None
+    try:
+        return discovery_service.set_ap_led_mode(ap_id, payload.mode, payload.operator)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/export/aps-csv")
+def export_aps_csv() -> StreamingResponse:
+    data = list_wireless_aps(floor=None, status=None, q=None)
+    headers = [
+        "ap_id", "hostname", "device_status", "mgmt_ip", "mac_address", "vlan", "model", "floor", "location",
+        "parent_switch_id", "parent_port", "port_status", "speed_mbps", "poe_status", "poe_watts",
+        "connected_clients", "led_mode", "serial_number", "last_seen",
+    ]
+    return _csv_response(data["items"], headers, "netseat_wireless_aps.csv")
 
 
 @app.get("/api/devices")

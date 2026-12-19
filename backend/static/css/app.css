@@ -429,3 +429,18 @@ tr.clickable { cursor: pointer; }
   opacity: 0; transform: translateY(8px); transition: all .2s; pointer-events: none; max-width: 480px;
 }
 .toast.show { opacity: 1; transform: translateY(0); }
+
+/* Wireless AP Monitoring & LED Locate Controls */
+@keyframes apLedPulse {
+  0%, 100% { opacity: 1; filter: drop-shadow(0 0 4px #f59e0b); }
+  50% { opacity: 0.35; filter: drop-shadow(0 0 1px #f59e0b); }
+}
+.ap-led-blink-pulse { animation: apLedPulse 0.9s infinite ease-in-out; }
+.led-btn-group { display: inline-flex; gap: 4px; align-items: center; }
+.btn-led-blink { background: #fef3c7; color: #92400e; border-color: #f59e0b; font-weight: 700; }
+.btn-led-blink.active { background: #f59e0b; color: #ffffff; border-color: #d97706; box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.35); }
+.btn-led-normal.active { background: #16a34a; color: #ffffff; border-color: #15803d; }
+.btn-led-off.active { background: #334155; color: #f8fafc; border-color: #1e293b; }
+.ap-arch-wrap { background: #f8fafc; padding: 12px; overflow-x: auto; border-bottom: 1px solid var(--border); }
+.ap-arch-svg { width: 100%; min-width: 960px; height: auto; display: block; }
+

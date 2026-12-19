@@ -35,6 +35,10 @@ class Settings:
     snmp_v3_priv_protocol: str = os.getenv("SNMP_V3_PRIV_PROTOCOL", "AES256")
     snmp_v3_priv_key: str = os.getenv("SNMP_V3_PRIV_KEY", "")
 
+    # 無線 AP 遠端管理憑證（用於 LED 閃爍定位 / 開關燈控制，選填）
+    ap_ssh_username: str = os.getenv("AP_SSH_USERNAME", "")
+    ap_ssh_password: str = os.getenv("AP_SSH_PASSWORD", "")
+
     # 邊界防火牆 ARP XML API
     palo_alto_host: str = os.getenv("PALO_ALTO_HOST", "")
     palo_alto_api_key: str = os.getenv("PALO_ALTO_API_KEY", "")

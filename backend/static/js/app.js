@@ -110,7 +110,7 @@ async function loadSwitchPorts(switchId) {
 
 async function loadAllData() {
   const health = await api('/api/health');
-  const [floors, seats, devices, topology, racks, rogues, traffic, history, logs, sysSettings, allPorts, infraAssets, clientAssets] = await Promise.all([
+  const [floors, seats, devices, topology, racks, rogues, traffic, history, logs, sysSettings, allPorts, infraAssets, clientAssets, apsData] = await Promise.all([
     api('/api/floors'),
     api('/api/seats'),
     api('/api/devices'),
@@ -124,6 +124,7 @@ async function loadAllData() {
     api('/api/devices/all/ports'),
     api('/api/assets/infra'),
     api('/api/clients'),
+    api('/api/aps'),
   ]);
   state.health = health;
   state.floors = floors;
@@ -139,6 +140,7 @@ async function loadAllData() {
   state.switchPortsCache = allPorts || {};
   state.infraAssets = infraAssets || { summary: { total: 0, expired: 0, expiring_soon: 0, active: 0, warn_days: 60 }, items: [] };
   state.clientAssets = clientAssets || { summary: { total: 0, healthy: 0, warning: 0, critical: 0 }, items: [] };
+  state.apsData = apsData || { summary: { total: 0, up: 0, down: 0, led_blinking: 0, led_off: 0, total_clients: 0, total_poe_watts: 0 }, items: [], cores: [], switches: [] };
 
   // Auto-select initial floor, seat, switch, and topology device dynamically
   if (!state.activeFloor || !floors.some(f => f.floor === state.activeFloor)) {
@@ -185,12 +187,14 @@ function renderChrome() {
   const diskAlerts = (state.clientAssets?.summary?.critical || 0) + (state.clientAssets?.summary?.warning || 0);
   const assetBadge = document.getElementById('navAssetAlertCount');
   if (assetBadge) assetBadge.textContent = contractAlerts + diskAlerts;
+  const apBadge = document.getElementById('navApCount');
+  if (apBadge) apBadge.textContent = state.apsData?.summary?.total || 0;
 
   const upSeats = state.allSeats.filter(s => s.health_status === 'normal').length;
-  const apClients = state.floors.reduce((acc, f) => acc + (f.stats.wireless_clients || 0), 0);
   document.getElementById('topKpiStrip').innerHTML = `
     <span>已指派人員 <strong>${h.environment_summary.total_employees}</strong></span>
     <span>在線座位 <strong>${upSeats}/${h.environment_summary.total_seats}</strong></span>
+    <span>無線 AP <strong>${state.apsData?.summary?.up || 0}/${state.apsData?.summary?.total || 0}</strong></span>
     <span>合約到期預警 <strong style="color:${contractAlerts ? 'var(--warn)' : 'var(--ok)'}">${contractAlerts}</strong></span>
     <span>硬碟異常 <strong style="color:${diskAlerts ? 'var(--err)' : 'var(--ok)'}">${diskAlerts}</strong></span>
     <span>非法告警 <strong style="color:${state.rogues.length ? 'var(--err)' : 'var(--ok)'}">${state.rogues.length}</strong></span>
@@ -204,6 +208,7 @@ function renderCurrentView() {
   else if (state.activeView === 'security') renderSecurityView();
   else if (state.activeView === 'monitoring') renderMonitoringView();
   else if (state.activeView === 'assets') renderAssetsView();
+  else if (state.activeView === 'aps') renderApsView();
 }
 
 /* ============================================================================
@@ -1686,15 +1691,25 @@ function initEvents() {
   document.getElementById('btnCloseDiskGuide').onclick = () => guideModal.classList.remove('show');
 
   const addDevModal = document.getElementById('addDeviceModal');
-  const openAddDev = () => addDevModal.classList.add('show');
-  document.getElementById('btnOpenAddDeviceTopo').onclick = openAddDev;
-  document.getElementById('btnOpenAddDeviceAsset').onclick = openAddDev;
+  const openAddDev = (presetRole = null) => {
+    if (presetRole === 'wireless_ap') {
+      document.getElementById('newDevRole').value = 'wireless_ap';
+      document.getElementById('newDevVendor').value = 'wireless_ap';
+      document.getElementById('newDevPorts').value = '1';
+      if (!document.getElementById('newDevModel').value) document.getElementById('newDevModel').value = 'Enterprise Wi-Fi AP';
+    }
+    addDevModal.classList.add('show');
+  };
+  document.getElementById('btnOpenAddDeviceTopo').onclick = () => openAddDev();
+  document.getElementById('btnOpenAddDeviceAsset').onclick = () => openAddDev();
+  document.getElementById('btnOpenAddAp').onclick = () => openAddDev('wireless_ap');
   document.getElementById('btnCloseAddDevModal').onclick = () => addDevModal.classList.remove('show');
   document.getElementById('btnCancelAddDev').onclick = () => addDevModal.classList.remove('show');
   document.getElementById('btnConfirmAddDev').onclick = async () => {
     const sid = document.getElementById('newDevId').value.trim();
     const ip = document.getElementById('newDevIp').value.trim();
     if (!sid || !ip) { showToast('請填寫設備 ID 與管理 IP'); return; }
+    const vlanRaw = document.getElementById('newDevApVlan').value.trim();
     try {
       await api('/api/devices', {
         method: 'POST',
@@ -1707,6 +1722,8 @@ function initEvents() {
           floor: document.getElementById('newDevFloor').value.trim() || null,
           idf_room: document.getElementById('newDevIdf').value.trim() || null,
           parent_device_id: document.getElementById('newDevParent').value.trim() || null,
+          parent_port: document.getElementById('newDevParentPort').value.trim() || null,
+          ap_vlan: vlanRaw ? Number(vlanRaw) : null,
           port_count: Number(document.getElementById('newDevPorts').value) || 48,
           serial_number: document.getElementById('newDevSn').value.trim() || null,
           purchase_date: document.getElementById('newDevPurchase').value || null,
@@ -1716,9 +1733,19 @@ function initEvents() {
         }),
       });
       addDevModal.classList.remove('show');
-      showToast(`已新增納管設備 ${sid} (${ip})，可按右上角「立即探索掃描」抓取埠位`);
+      showToast(`已新增納管設備 ${sid} (${ip})，可按右上角「全網探索掃描」更新即時狀態`);
       await loadAllData();
     } catch (err) { showToast(`新增設備失敗：${err.message}`); }
+  };
+
+  // Module 7: Wireless AP Monitor & LED Locate listeners
+  document.getElementById('apSearchInput').oninput = () => renderApsView();
+  document.getElementById('apFloorFilter').onchange = () => renderApsView();
+  document.getElementById('apStatusFilter').onchange = () => renderApsView();
+  document.getElementById('btnCloseApCli').onclick = () => { document.getElementById('apLedCliWrap').style.display = 'none'; };
+  document.getElementById('btnExportApsCsv').onclick = () => {
+    if (useStaticMock && window.NetSeatStaticMock) window.NetSeatStaticMock.exportCsv('aps');
+    else window.location.href = '/api/export/aps-csv';
   };
 }
 
@@ -1863,6 +1890,370 @@ function renderAssetsView() {
   `;
   cWrap.querySelectorAll('[data-client-jump]').forEach(tr => {
     tr.onclick = () => { const [fl, sid] = tr.dataset.clientJump.split('|'); jumpToSeat(fl, sid); };
+  });
+}
+
+/* ============================================================================
+ * MODULE 7: WIRELESS AP MONITORING, ARCHITECTURE DIAGRAM & LED LOCATE CONTROL
+ * ============================================================================ */
+function renderApArchitectureSvg(apsData, visibleAps) {
+  const svg = document.getElementById('apArchSvg');
+  const cores = apsData.cores || [];
+  const allSwitches = apsData.switches || [];
+  // 只顯示有連接 AP 的交換器，若沒有任何 AP 則顯示所有交換器
+  const connectedSwIds = new Set(visibleAps.map(a => a.parent_switch_id).filter(Boolean));
+  const switches = connectedSwIds.size
+    ? allSwitches.filter(s => connectedSwIds.has(s.switch_id))
+    : allSwitches;
+
+  // 若有 AP 指向未在 access_switches 清單中的設備（例如 Core Switch 直連），一併補上
+  const extraSw = [];
+  connectedSwIds.forEach(sid => {
+    if (!switches.some(s => s.switch_id === sid) && !cores.some(c => c.switch_id === sid)) {
+      const dev = state.devices.find(d => d.switch_id === sid);
+      extraSw.push({
+        switch_id: sid,
+        mgmt_ip: dev ? dev.mgmt_ip : '',
+        model: dev ? dev.model : 'Switch',
+        floor: dev ? dev.floor : '',
+        parent_device_id: dev ? dev.parent_device_id : null,
+        device_status: dev ? dev.device_status : 'up',
+      });
+    }
+  });
+  const swList = [...switches, ...extraSw];
+
+  const apCount = visibleAps.length;
+  const cols = Math.max(4, Math.min(8, apCount || 4));
+  const rowsNeeded = Math.max(1, Math.ceil(apCount / cols));
+  const svgW = Math.max(1180, cols * 165);
+  const svgH = 290 + rowsNeeded * 122;
+  svg.setAttribute('viewBox', `0 0 ${svgW} ${svgH}`);
+
+  if (!cores.length && !swList.length && !visibleAps.length) {
+    svg.innerHTML = `<text x="${svgW / 2}" y="180" text-anchor="middle" fill="#64748b" font-size="14">尚未納管無線 AP：可點選右上角「＋ 新增無線 AP」或於交換器掃描 LLDP 自動發現。</text>`;
+    return;
+  }
+
+  const pos = {};
+  // Layer 1: Core Switches
+  const coreSpan = cores.length <= 1 ? 0 : Math.min(svgW - 360, (cores.length - 1) * 320);
+  const coreStart = svgW / 2 - coreSpan / 2;
+  cores.forEach((c, i) => {
+    const cx = cores.length <= 1 ? svgW / 2 : coreStart + (coreSpan / (cores.length - 1)) * i;
+    pos[c.switch_id] = { x: cx, y: 58, w: 260, h: 58 };
+  });
+
+  // Layer 2: Access Switches (PoE+)
+  const swY = cores.length ? 182 : 76;
+  const swSpan = swList.length <= 1 ? 0 : Math.min(svgW - 240, (swList.length - 1) * 260);
+  const swStart = svgW / 2 - swSpan / 2;
+  swList.forEach((s, i) => {
+    const sx = swList.length <= 1 ? svgW / 2 : swStart + (swSpan / (swList.length - 1)) * i;
+    pos[s.switch_id] = { x: sx, y: swY, w: 210, h: 62 };
+  });
+
+  // Layer 3: Wireless APs (grouped nicely under switches or grid)
+  const apBaseY = swY + 135;
+  visibleAps.forEach((ap, i) => {
+    const row = Math.floor(i / cols);
+    const col = i % cols;
+    const rowItems = Math.min(cols, apCount - row * cols);
+    const rowSpan = rowItems <= 1 ? 0 : Math.min(svgW - 180, (rowItems - 1) * 165);
+    const rowStart = svgW / 2 - rowSpan / 2;
+    const ax = rowItems <= 1 ? svgW / 2 : rowStart + (rowSpan / (rowItems - 1)) * col;
+    const ay = apBaseY + row * 116;
+    pos[ap.ap_id] = { x: ax, y: ay, w: 148, h: 82 };
+  });
+
+  let edgesHtml = '';
+  // Core -> Access Switch links
+  swList.forEach(s => {
+    if (s.parent_device_id && pos[s.parent_device_id] && pos[s.switch_id]) {
+      const p1 = pos[s.parent_device_id];
+      const p2 = pos[s.switch_id];
+      edgesHtml += `<line x1="${p1.x}" y1="${p1.y + p1.h / 2}" x2="${p2.x}" y2="${p2.y - p2.h / 2}" stroke="#3b82f6" stroke-width="2.2" opacity="0.75"/>`;
+    }
+  });
+
+  // Switch -> AP links (with Port + VLAN label)
+  visibleAps.forEach(ap => {
+    const p1 = ap.parent_switch_id ? pos[ap.parent_switch_id] : null;
+    const p2 = pos[ap.ap_id];
+    if (!p1 || !p2) return;
+    const isDown = ap.device_status !== 'up';
+    const isBlink = ap.led_mode === 'blink';
+    const stroke = isDown ? '#dc2626' : isBlink ? '#f59e0b' : '#0284c7';
+    const dash = isDown ? '5 4' : '';
+    const x1 = p1.x, y1 = p1.y + p1.h / 2;
+    const x2 = p2.x, y2 = p2.y - p2.h / 2;
+    const mx = x1 + (x2 - x1) * 0.56;
+    const my = y1 + (y2 - y1) * 0.56;
+    const lbl = `${ap.parent_port || 'Port?'}${ap.vlan ? ` · V${ap.vlan}` : ''}`;
+    const bw = Math.max(58, lbl.length * 6.4 + 10);
+    edgesHtml += `
+      <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${stroke}" stroke-width="${isBlink ? 2.4 : 1.7}" stroke-dasharray="${dash}" opacity="0.88"/>
+      <rect x="${mx - bw / 2}" y="${my - 9}" width="${bw}" height="16" rx="4" fill="${isBlink ? '#fef3c7' : '#ffffff'}" stroke="${stroke}" stroke-width="1"/>
+      <text x="${mx}" y="${my + 3}" text-anchor="middle" font-size="9.5" font-family="monospace" font-weight="700" fill="${isDown ? '#b91c1c' : isBlink ? '#b45309' : '#0369a1'}">${esc(lbl)}</text>
+    `;
+  });
+
+  let nodesHtml = '';
+  // Core Switch nodes
+  cores.forEach(c => {
+    const p = pos[c.switch_id];
+    if (!p) return;
+    const x = p.x - p.w / 2, y = p.y - p.h / 2;
+    nodesHtml += `
+      <g class="topo-node" data-arch-sw="${esc(c.switch_id)}">
+        <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="9" fill="#eff6ff" stroke="#1d4ed8" stroke-width="2"/>
+        <circle cx="${x + 14}" cy="${y + 18}" r="4.5" fill="${c.device_status === 'down' ? '#dc2626' : '#16a34a'}"/>
+        <text x="${x + 26}" y="${y + 22}" font-size="12" font-family="monospace" font-weight="800" fill="#1e3a8a">${esc(c.switch_id)}</text>
+        <text x="${x + 14}" y="${y + 42}" font-size="10.5" font-family="monospace" fill="#475569">${esc(c.mgmt_ip)} · Core Switch</text>
+      </g>
+    `;
+  });
+
+  // Access Switch nodes
+  swList.forEach(s => {
+    const p = pos[s.switch_id];
+    if (!p) return;
+    const x = p.x - p.w / 2, y = p.y - p.h / 2;
+    const isDown = s.device_status === 'down';
+    nodesHtml += `
+      <g class="topo-node" data-arch-sw="${esc(s.switch_id)}">
+        <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="8" fill="${isDown ? '#fee2e2' : '#ffffff'}" stroke="${isDown ? '#dc2626' : '#0f766e'}" stroke-width="1.8"/>
+        <circle cx="${x + 13}" cy="${y + 18}" r="4.2" fill="${isDown ? '#dc2626' : '#16a34a'}"/>
+        <text x="${x + 24}" y="${y + 22}" font-size="11.5" font-family="monospace" font-weight="800" fill="#0f172a">${esc(s.switch_id)}</text>
+        <text x="${x + 13}" y="${y + 40}" font-size="10" font-family="monospace" fill="#475569">${esc(s.mgmt_ip || '—')} · ${esc(s.floor || '')}</text>
+        <text x="${x + 13}" y="${y + 54}" font-size="9.5" fill="#0f766e">PoE+ 交換器 · 連接 ${visibleAps.filter(a => a.parent_switch_id === s.switch_id).length} 顆 AP</text>
+      </g>
+    `;
+  });
+
+  // Wireless AP nodes
+  visibleAps.forEach(ap => {
+    const p = pos[ap.ap_id];
+    if (!p) return;
+    const x = p.x - p.w / 2, y = p.y - p.h / 2;
+    const isDown = ap.device_status !== 'up';
+    const isBlink = ap.led_mode === 'blink';
+    const isOff = ap.led_mode === 'off';
+    const fill = isDown ? '#fee2e2' : isBlink ? '#fffbeb' : isOff ? '#f1f5f9' : '#f0f9ff';
+    const stroke = isDown ? '#dc2626' : isBlink ? '#f59e0b' : isOff ? '#475569' : '#0284c7';
+    const ledColor = isDown ? '#dc2626' : isBlink ? '#f59e0b' : isOff ? '#64748b' : '#16a34a';
+    const ledBadge = isBlink ? '💡 閃爍定位' : isOff ? '🌙 LED關' : '🔆 正常';
+    nodesHtml += `
+      <g class="topo-node" data-arch-ap="${esc(ap.ap_id)}">
+        <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="${isBlink ? 2.4 : 1.6}"/>
+        <circle cx="${x + 13}" cy="${y + 16}" r="4.5" fill="${ledColor}" class="${isBlink ? 'ap-led-blink-pulse' : ''}"/>
+        <text x="${x + 23}" y="${y + 20}" font-size="11" font-family="monospace" font-weight="800" fill="${isDown ? '#991b1b' : '#0f172a'}">${esc(ap.ap_id.slice(0, 15))}</text>
+        <text x="${x + 10}" y="${y + 37}" font-size="9.8" font-family="monospace" fill="#334155">${esc(ap.mgmt_ip || '—')}</text>
+        <text x="${x + 10}" y="${y + 52}" font-size="9.5" font-family="monospace" fill="#0369a1">VLAN ${ap.vlan ?? '—'} · ${ap.poe_watts ? ap.poe_watts + 'W' : esc(ap.speed_mbps)}</text>
+        <text x="${x + 10}" y="${y + 70}" font-size="9.5" font-weight="700" fill="${isBlink ? '#b45309' : isOff ? '#475569' : '#15803d'}">${ledBadge}${ap.connected_clients ? ` · ${ap.connected_clients}終端` : ''}</text>
+      </g>
+    `;
+  });
+
+  svg.innerHTML = `
+    <text x="18" y="24" fill="#64748b" font-size="11.5" font-weight="700">核心層（Core Switch）</text>
+    <text x="18" y="${swY - 40}" fill="#0f766e" font-size="11.5" font-weight="700">供電接入層（PoE+ Access Switches）</text>
+    <text x="18" y="${apBaseY - 48}" fill="#0369a1" font-size="11.5" font-weight="700">無線基地台層（Wireless AP · 含 LED 定位狀態）</text>
+    ${edgesHtml}
+    ${nodesHtml}
+  `;
+
+  svg.querySelectorAll('[data-arch-sw]').forEach(el => {
+    el.onclick = async () => {
+      const swId = el.dataset.archSw;
+      state.selectedSwitchId = swId;
+      if (!state.switchPortsCache[swId]) await loadSwitchPorts(swId);
+      switchView('chassis');
+    };
+  });
+  svg.querySelectorAll('[data-arch-ap]').forEach(el => {
+    el.onclick = () => {
+      const apId = el.dataset.archAp;
+      const row = document.querySelector(`[data-ap-row="${CSS.escape(apId)}"]`);
+      if (row) {
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        row.style.background = '#fef9c3';
+        setTimeout(() => { row.style.background = ''; }, 1800);
+      }
+    };
+  });
+}
+
+function renderApsView() {
+  const apsData = state.apsData || { summary: { total: 0, up: 0, down: 0, led_blinking: 0, led_off: 0, total_clients: 0, total_poe_watts: 0 }, items: [], cores: [], switches: [] };
+  const s = apsData.summary;
+
+  document.getElementById('apSummaryRow').innerHTML = `
+    <div class="metric-box"><div class="metric-label">納管無線 AP 總數</div><div class="metric-val">${s.total}</div></div>
+    <div class="metric-box"><div class="metric-label">在線 AP (UP)</div><div class="metric-val" style="color:var(--ok)">${s.up}</div></div>
+    <div class="metric-box"><div class="metric-label">離線／異常 AP</div><div class="metric-val" style="color:${s.down ? 'var(--err)' : 'var(--ok)'}">${s.down}</div></div>
+    <div class="metric-box"><div class="metric-label">LED 閃爍定位中</div><div class="metric-val" style="color:${s.led_blinking ? 'var(--warn)' : 'var(--text-muted)'}">${s.led_blinking}</div></div>
+    <div class="metric-box"><div class="metric-label">無線終端總數</div><div class="metric-val" style="color:var(--primary)">${s.total_clients}</div></div>
+    <div class="metric-box"><div class="metric-label">AP PoE 總供電</div><div class="metric-val">${s.total_poe_watts}W</div></div>
+  `;
+
+  // Populate floor filter dynamically
+  const flSel = document.getElementById('apFloorFilter');
+  const prevFl = flSel.value || 'all';
+  const apFloors = [...new Set(apsData.items.map(a => a.floor).filter(Boolean))];
+  flSel.innerHTML = `<option value="all">全部樓層/區域 (${apFloors.length})</option>` +
+    apFloors.map(fl => `<option value="${esc(fl)}" ${fl === prevFl ? 'selected' : ''}>${esc(fl)}</option>`).join('');
+
+  const fFloor = flSel.value;
+  const fStatus = document.getElementById('apStatusFilter').value;
+  const q = document.getElementById('apSearchInput').value.trim().toLowerCase();
+
+  let rows = apsData.items;
+  if (fFloor !== 'all') rows = rows.filter(a => a.floor === fFloor);
+  if (fStatus === 'blink') rows = rows.filter(a => a.led_mode === 'blink');
+  else if (fStatus === 'off') rows = rows.filter(a => a.led_mode === 'off');
+  else if (fStatus !== 'all') rows = rows.filter(a => a.device_status === fStatus);
+  if (q) {
+    rows = rows.filter(a =>
+      [a.ap_id, a.hostname, a.mgmt_ip, a.mac_address, a.vlan, a.model, a.floor, a.location, a.parent_switch_id, a.parent_port, a.serial_number]
+        .some(v => String(v || '').toLowerCase().includes(q))
+    );
+  }
+
+  renderApArchitectureSvg(apsData, rows);
+
+  const wrap = document.getElementById('apsTableWrap');
+  if (!rows.length) {
+    wrap.innerHTML = `<div style="padding:24px;text-align:center;color:var(--text-muted);">目前尚無符合條件的無線 AP。請點擊「＋ 新增無線 AP」手動加入，或在接有 AP 的交換器上執行「全網探索掃描」透過 LLDP 自動發現。</div>`;
+    return;
+  }
+
+  wrap.innerHTML = `
+    <table>
+      <thead>
+        <tr>
+          <th>狀態</th>
+          <th>AP 名稱 / 型號 / 位置</th>
+          <th>AP IP / MAC</th>
+          <th>VLAN / 速率</th>
+          <th>連接交換器 &amp; Port（點擊跳轉）</th>
+          <th>PoE 供電 / 無線終端</th>
+          <th>LED 燈開關與定位查詢</th>
+          <th>快速操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rows.map(ap => {
+          const isUp = ap.device_status === 'up';
+          const led = ap.led_mode || 'normal';
+          const ledChip = led === 'blink'
+            ? '<span class="status-chip chip-warning ap-led-blink-pulse">💡 閃爍定位中</span>'
+            : led === 'off'
+              ? '<span class="status-chip chip-vacant">🌙 LED 已關閉</span>'
+              : '<span class="status-chip chip-normal">🔆 正常亮燈</span>';
+          return `
+            <tr data-ap-row="${esc(ap.ap_id)}">
+              <td><span class="status-chip ${isUp ? 'chip-normal' : 'chip-critical'}">${isUp ? 'UP' : 'DOWN'}</span></td>
+              <td>
+                <strong class="mono">${esc(ap.ap_id)}</strong>
+                <div style="font-size:11px;color:var(--text-muted);">${esc(ap.model)} · ${esc(ap.floor || '—')} (${esc(ap.location || '—')})</div>
+              </td>
+              <td class="mono">
+                <strong>${esc(ap.mgmt_ip || '—')}</strong>
+                <div style="font-size:11px;color:var(--text-muted);">${esc(ap.mac_address || '—')}</div>
+              </td>
+              <td class="mono">
+                <strong>VLAN ${ap.vlan ?? '—'}</strong>
+                <div style="font-size:11px;color:var(--text-muted);">${esc(ap.speed_mbps || '—')}</div>
+              </td>
+              <td class="mono">
+                ${ap.parent_switch_id
+                  ? `<button class="btn btn-sm" data-ap-jump-sw="${esc(ap.parent_switch_id)}|${esc(ap.parent_port || '')}" title="跳轉至交換器實體面板檢視埠位">🔌 ${esc(ap.parent_switch_id)} · ${esc(ap.parent_port || '—')}</button>`
+                  : '<span style="color:var(--text-muted)">未綁定交換器</span>'}
+              </td>
+              <td class="mono">
+                ${ap.poe_watts ? `<strong>${ap.poe_watts}W</strong> (${esc(ap.poe_status)})` : esc(ap.poe_status || '—')}
+                <div style="font-size:11px;color:var(--primary);">${ap.connected_clients} 台無線終端</div>
+              </td>
+              <td>
+                <div style="margin-bottom:4px;">${ledChip}</div>
+                <div class="led-btn-group">
+                  <button class="btn btn-sm btn-led-blink ${led === 'blink' ? 'active' : ''}" data-ap-led="${esc(ap.ap_id)}|blink" title="讓 AP LED 閃爍，方便抬頭尋找實體 AP">💡 閃爍定位</button>
+                  <button class="btn btn-sm btn-led-normal ${led === 'normal' ? 'active' : ''}" data-ap-led="${esc(ap.ap_id)}|normal" title="開啟正常 LED 狀態燈">🔆 開燈</button>
+                  <button class="btn btn-sm btn-led-off ${led === 'off' ? 'active' : ''}" data-ap-led="${esc(ap.ap_id)}|off" title="關閉 LED 指示燈（暗燈模式）">🌙 關燈</button>
+                </div>
+              </td>
+              <td style="white-space:nowrap;">
+                ${ap.parent_switch_id && ap.parent_port
+                  ? `<button class="btn btn-sm btn-warn" data-ap-poe="${esc(ap.parent_switch_id)}|${esc(ap.parent_port)}|${esc(ap.ap_id)}" title="透過交換器埠位重啟 AP PoE 供電">⚡ 重啟PoE</button>`
+                  : ''}
+                <button class="btn btn-sm btn-danger" data-ap-del="${esc(ap.ap_id)}" title="刪除此 AP">🗑️</button>
+              </td>
+            </tr>
+          `;
+        }).join('')}
+      </tbody>
+    </table>
+  `;
+
+  wrap.querySelectorAll('[data-ap-led]').forEach(btn => {
+    btn.onclick = async () => {
+      const [apId, mode] = btn.dataset.apLed.split('|');
+      try {
+        const res = await api(`/api/aps/${encodeURIComponent(apId)}/led`, {
+          method: 'POST',
+          body: JSON.stringify({ mode, operator: 'it-admin' }),
+        });
+        showToast(res.message);
+        if (res.commands_preview && res.commands_preview.length) {
+          document.getElementById('apLedCliTitle').textContent = `AP ${apId} LED 控制指令預覽 (${res.remote_executed ? '已遠端 SSH 套用' : '可於控制器/AP CLI 執行'})`;
+          document.getElementById('apLedCliCode').textContent = res.commands_preview.join('\n');
+          document.getElementById('apLedCliWrap').style.display = 'block';
+        }
+        await loadAllData();
+      } catch (err) { showToast(`LED 控制失敗：${err.message}`); }
+    };
+  });
+
+  wrap.querySelectorAll('[data-ap-jump-sw]').forEach(btn => {
+    btn.onclick = async () => {
+      const [swId, swPort] = btn.dataset.apJumpSw.split('|');
+      state.selectedSwitchId = swId;
+      if (!state.switchPortsCache[swId]) await loadSwitchPorts(swId);
+      const cached = state.switchPortsCache[swId];
+      if (cached && swPort) {
+        const found = (cached.ports || []).find(p => p.switch_port === swPort);
+        if (found) state.selectedPortInfo = found;
+      }
+      switchView('chassis');
+    };
+  });
+
+  wrap.querySelectorAll('[data-ap-poe]').forEach(btn => {
+    btn.onclick = async () => {
+      const [swId, swPort, apId] = btn.dataset.apPoe.split('|');
+      if (!confirm(`確定要對 ${swId} Port ${swPort} 執行 PoE 供電重啟以重新開機 ${apId} 嗎？`)) return;
+      try {
+        const res = await api(`/api/ports/${encodeURIComponent(swId)}/${swPort}/poe-bounce`, {
+          method: 'POST',
+          body: JSON.stringify({ operator: 'it-admin', reason: `無線 AP ${apId} 遠端重啟` }),
+        });
+        showToast(res.message);
+        await loadAllData();
+      } catch (err) { showToast(`PoE 重啟失敗：${err.message}`); }
+    };
+  });
+
+  wrap.querySelectorAll('[data-ap-del]').forEach(btn => {
+    btn.onclick = async () => {
+      const apId = btn.dataset.apDel;
+      if (!confirm(`確定要刪除無線 AP ${apId} 嗎？`)) return;
+      try {
+        await api(`/api/devices/${encodeURIComponent(apId)}`, { method: 'DELETE' });
+        showToast(`已刪除無線 AP ${apId}`);
+        await loadAllData();
+      } catch (err) { showToast(`刪除失敗：${err.message}`); }
+    };
   });
 }
 

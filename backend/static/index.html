@@ -42,6 +42,7 @@
       <button class="mod-tab" data-view="security">4. 資安控管與非法設備 <span class="badge-count alert" id="navRogueCount">0</span></button>
       <button class="mod-tab" data-view="monitoring">5. 流量瓶頸預警 &amp; 歷史稽核 <span class="badge-count warn" id="navBottleCount">0</span></button>
       <button class="mod-tab" data-view="assets">6. 資產合約 &amp; 硬碟健康 <span class="badge-count alert" id="navAssetAlertCount">0</span></button>
+      <button class="mod-tab" data-view="aps">7. 無線 AP 監控 &amp; 架構 <span class="badge-count" id="navApCount">0</span></button>
     </div>
     <div class="kpi-strip" id="topKpiStrip"></div>
   </nav>
@@ -288,6 +289,63 @@
         <div id="clientAssetsWrap" class="table-scroll"></div>
       </div>
     </section>
+
+    <!-- ==================== 模組 7：無線 AP 監控清單 & 架構圖 ==================== -->
+    <section id="view-aps" class="view-pane">
+      <div class="summary-row" id="apSummaryRow"></div>
+
+      <!-- A. 無線 AP 實體連線架構圖 -->
+      <div class="card" style="margin-bottom:14px;">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">無線 AP 實體連線架構圖（Core Switch → PoE+ 接入交換器 → Wireless AP）</h2>
+            <div style="font-size:11.5px;color:var(--text-muted);">即時顯示各無線基地台連接的交換器、實體埠位、VLAN、PoE 瓦數與 LED 定位燈狀態；點選 AP 可定位清單，點選交換器可查看實體面板</div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:11.5px;color:var(--text-muted);align-items:center;">
+            <span><span class="dot dot-ok"></span> AP 在線</span>
+            <span><span class="dot dot-warn"></span> LED 閃爍定位中</span>
+            <span><span class="dot" style="background:#475569;"></span> LED 關燈模式</span>
+            <span><span class="dot dot-err"></span> 離線</span>
+            <button id="btnOpenAddAp" class="btn btn-sm btn-primary">＋ 新增無線 AP</button>
+          </div>
+        </div>
+        <div class="ap-arch-wrap">
+          <svg id="apArchSvg" class="ap-arch-svg" viewBox="0 0 1180 420"></svg>
+        </div>
+      </div>
+
+      <!-- B. 無線 AP 監控清單與 LED 開關定位控制 -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">無線基地台 (Wireless AP) 監控清單 &amp; LED 燈控定位</h2>
+            <div style="font-size:11.5px;color:var(--text-muted);">顯示 AP 名稱、IP、MAC、VLAN、連接之交換器與埠位；提供「閃爍定位 / 正常亮燈 / 關閉 LED」一鍵切換方便現場尋機</div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+            <input id="apSearchInput" type="text" placeholder="搜尋 AP 名稱 / IP / VLAN / Switch / Port..." style="padding:4.5px 9px;font-size:12px;border-radius:6px;border:1px solid var(--border-strong);width:230px;" />
+            <select id="apFloorFilter" style="padding:4.5px 8px;font-size:12px;border-radius:6px;border:1px solid var(--border-strong);">
+              <option value="all">全部樓層/區域</option>
+            </select>
+            <select id="apStatusFilter" style="padding:4.5px 8px;font-size:12px;border-radius:6px;border:1px solid var(--border-strong);">
+              <option value="all">全部狀態</option>
+              <option value="up">在線 (UP)</option>
+              <option value="down">離線 (DOWN)</option>
+              <option value="blink">LED 閃爍定位中</option>
+              <option value="off">LED 關燈模式</option>
+            </select>
+            <button id="btnExportApsCsv" class="btn btn-sm">⬇ 匯出 AP 清冊 CSV</button>
+          </div>
+        </div>
+        <div id="apLedCliWrap" style="display:none;padding:10px 14px;background:#0f172a;color:#e2e8f0;font-size:12px;border-bottom:1px solid var(--border);">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <strong id="apLedCliTitle" style="color:#38bdf8;">AP LED 遠端控制指令預覽</strong>
+            <button id="btnCloseApCli" class="btn btn-sm" style="padding:2px 7px;">✕</button>
+          </div>
+          <pre id="apLedCliCode" class="mono" style="margin:0;white-space:pre-wrap;color:#bef264;"></pre>
+        </div>
+        <div id="apsTableWrap" class="table-scroll"></div>
+      </div>
+    </section>
   </main>
 
   <!-- 編輯伺服器/網路設備序號與維護合約 Modal -->
@@ -443,7 +501,11 @@
           <div class="form-row"><label>機房 / 機櫃位置</label><input id="newDevIdf" type="text" placeholder="例如: MDF-Room" /></div>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-          <div class="form-row"><label>上層連接設備 ID（選填）</label><input id="newDevParent" type="text" placeholder="例如: SW-CORE-01" /></div>
+          <div class="form-row"><label>上層連接設備 ID（如 Switch ID）</label><input id="newDevParent" type="text" placeholder="例如: SW-ACC-A1" /></div>
+          <div class="form-row"><label>上層連接埠位（AP 所接 Port）</label><input id="newDevParentPort" type="text" placeholder="例如: 1/1/45" /></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="form-row"><label>AP / 管理 VLAN（選填）</label><input id="newDevApVlan" type="number" placeholder="例如: 60" min="1" max="4094" /></div>
           <div class="form-row"><label>序號 S/N（選填）</label><input id="newDevSn" type="text" placeholder="設備序號" /></div>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">

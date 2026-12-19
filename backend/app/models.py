@@ -145,5 +145,13 @@ class DeviceCreateRequest(BaseModel):
     maintenance_expiry: Optional[str] = None
     snmp_version: Optional[str] = None
     snmp_community: Optional[str] = None
+    ap_vlan: Optional[int] = None
+    ap_mac: Optional[str] = None
+
+
+class ApLedControlRequest(BaseModel):
+    mode: str = Field(..., description="normal | blink | off")
+    operator: str = Field(default="it-admin")
+
 
 
