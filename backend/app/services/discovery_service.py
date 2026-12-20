@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,7 +16,12 @@ from ..collectors.base import ArpDhcpCollector, SwitchCollector
 from ..collectors.dhcp_firewall_collector import PaloAltoArpCollector, WindowsDhcpCollector
 from ..collectors.mock_collector import MockArpDhcpCollector, MockSwitchCollector
 from ..collectors.netmiko_collector import NetmikoSwitchCollector
-from ..collectors.snmp_collector import SnmpArpCollector, SnmpSwitchCollector, is_snmp_configured
+from ..collectors.snmp_collector import (
+    SnmpArpCollector,
+    SnmpSwitchCollector,
+    is_snmp_configured,
+    is_wireless_ap_candidate,
+)
 from ..collectors.zabbix_collector import ZabbixTelemetryClient
 from ..config import settings
 from ..database import Database
@@ -574,64 +580,29 @@ class DiscoveryService:
                 )
                 updated_ports += 1
 
-                # 正式模式下若交換器埠位透過 LLDP 偵測到無線 AP，自動寫入/更新至 network_devices 方便納管
-                if not settings.is_mock and port.lldp_device_type == "Wireless AP" and port_status == "up":
-                    raw_ap_name = (port.lldp_neighbor or f"AP-{port.switch_id}-{port.switch_port.split('/')[-1]}").strip()
-                    ap_id = raw_ap_name[:40]
-                    ap_ip = port.lldp_mgmt_ip or ip_addr or "0.0.0.0"
-                    ap_model = "Wireless AP (LLDP)"
-                    if port.lldp_sys_desc:
-                        ap_model = port.lldp_sys_desc.strip()[:120]
-                    self.db.execute(
-                        """INSERT INTO network_devices (
-                            switch_id, hostname, mgmt_ip, vendor, model, os_version,
-                            port_count, uplink_count, port_speed_spec, poe_capable, device_role,
-                            floor, idf_room, rack_name, rack_unit,
-                            parent_device_id, uplink_port, parent_port, device_status,
-                            ap_vlan, ap_mac, led_mode, created_at
-                        ) VALUES (?, ?, ?, 'Wireless AP', ?, 'AP OS', 1, 0, ?, ?, 'wireless_ap', ?, ?, 'Ceiling Mount', '—', ?, 'eth0', ?, 'up', ?, ?, 'normal', ?)
-                        ON CONFLICT (switch_id) DO UPDATE SET
-                            mgmt_ip = CASE WHEN EXCLUDED.mgmt_ip::text <> '0.0.0.0' THEN EXCLUDED.mgmt_ip ELSE network_devices.mgmt_ip END,
-                            model = COALESCE(NULLIF(EXCLUDED.model, 'Wireless AP (LLDP)'), network_devices.model),
-                            floor = COALESCE(EXCLUDED.floor, network_devices.floor),
-                            parent_device_id = EXCLUDED.parent_device_id,
-                            parent_port = EXCLUDED.parent_port,
-                            device_status = 'up',
-                            ap_vlan = COALESCE(EXCLUDED.ap_vlan, network_devices.ap_vlan),
-                            ap_mac = COALESCE(EXCLUDED.ap_mac, network_devices.ap_mac)"""
-                        if self.db.is_postgres
-                        else """INSERT INTO network_devices (
-                            switch_id, hostname, mgmt_ip, vendor, model, os_version,
-                            port_count, uplink_count, port_speed_spec, poe_capable, device_role,
-                            floor, idf_room, rack_name, rack_unit,
-                            parent_device_id, uplink_port, parent_port, device_status,
-                            ap_vlan, ap_mac, led_mode, created_at
-                        ) VALUES (?, ?, ?, 'Wireless AP', ?, 'AP OS', 1, 0, ?, ?, 'wireless_ap', ?, ?, 'Ceiling Mount', '—', ?, 'eth0', ?, 'up', ?, ?, 'normal', ?)
-                        ON CONFLICT (switch_id) DO UPDATE SET
-                            mgmt_ip = CASE WHEN EXCLUDED.mgmt_ip <> '0.0.0.0' THEN EXCLUDED.mgmt_ip ELSE network_devices.mgmt_ip END,
-                            model = COALESCE(NULLIF(EXCLUDED.model, 'Wireless AP (LLDP)'), network_devices.model),
-                            floor = COALESCE(EXCLUDED.floor, network_devices.floor),
-                            parent_device_id = EXCLUDED.parent_device_id,
-                            parent_port = EXCLUDED.parent_port,
-                            device_status = 'up',
-                            ap_vlan = COALESCE(EXCLUDED.ap_vlan, network_devices.ap_vlan),
-                            ap_mac = COALESCE(EXCLUDED.ap_mac, network_devices.ap_mac)""",
-                        (
-                            ap_id,
-                            f"{ap_id.lower()}.local",
-                            ap_ip,
-                            ap_model,
-                            port.speed_mbps or "1000M",
-                            self._bool_val(False),
-                            sw.get("floor"),
-                            f"{sw.get('floor') or 'Office'} Ceiling",
-                            port.switch_id,
-                            port.switch_port,
-                            vlan_val,
-                            mac_norm,
-                            now,
-                        ),
+                # 若交換器埠位透過 LLDP/備註偵測到無線 AP，自動寫入/更新至 network_devices 方便納管
+                if not settings.is_mock and is_wireless_ap_candidate(
+                    neighbor=port.lldp_neighbor,
+                    sys_desc=port.lldp_sys_desc,
+                    lldp_type=port.lldp_device_type,
+                ):
+                    self._upsert_discovered_ap(
+                        raw_name=port.lldp_neighbor or f"AP-{port.switch_id}-{port.switch_port.split('/')[-1]}",
+                        ap_ip=port.lldp_mgmt_ip or ip_addr or "0.0.0.0",
+                        ap_model=(port.lldp_sys_desc.strip()[:120] if port.lldp_sys_desc else "Wireless AP (LLDP)"),
+                        speed_mbps=port.speed_mbps or "1000M",
+                        floor=sw.get("floor"),
+                        parent_switch_id=port.switch_id,
+                        parent_port=port.switch_port,
+                        vlan_val=vlan_val,
+                        mac_norm=mac_norm,
+                        is_up=(port_status == "up"),
+                        now=now,
                     )
+
+        # 從既有交換器埠位紀錄自動補齊無線 AP 清單，並依 LLDP 自動串聯交換器上下游拓撲
+        synced_aps = self.sync_aps_from_switch_bindings(now=now)
+        linked_switches = self.sync_switch_parents_from_lldp()
 
         # 同步 Zabbix 流量遙測
         zbx_summary = None
@@ -647,7 +618,7 @@ class DiscoveryService:
         else:
             summary = (
                 f"[{mode_label}] 掃描完成：納管 {len(switches)} 台交換器、更新 {updated_ports} 個實體埠，"
-                f"偵測到 {len(anomalies)} 筆異常"
+                f"自動同步 {synced_aps} 顆 AP、偵測到 {len(anomalies)} 筆異常"
                 + (f"（已自動隔離 {auto_blocked_count} 埠）" if auto_blocked_count else "")
                 + (f"；連線失敗 {len(scan_errors)} 筆（請查看稽核日誌）" if scan_errors else "")
             )
@@ -666,6 +637,8 @@ class DiscoveryService:
             "synced_devices": synced_count,
             "scanned_switches": len(switches),
             "updated_ports": updated_ports,
+            "synced_aps": synced_aps,
+            "linked_switches": linked_switches,
             "anomalies_count": len(anomalies),
             "auto_blocked_count": auto_blocked_count,
             "errors": scan_errors,
@@ -1023,4 +996,228 @@ class DiscoveryService:
             "message": f"AP {ap_id} LED 已切換為【{label}】— {remote_note}",
             "commands_preview": preview,
         }
+
+    @staticmethod
+    def _clean_ap_id(raw_name: str, switch_id: str, switch_port: str) -> str:
+        """清理 LLDP 鄰居名稱為乾淨唯一的 AP ID（移除括號附註與過長空白）。"""
+        cleaned = re.sub(r"\s*\(.*?\)\s*", "", str(raw_name or "")).strip()
+        cleaned = re.sub(r"\s+", "-", cleaned)
+        if not cleaned or cleaned.lower() in ("unknown", "none", "null"):
+            tail = switch_port.split("/")[-1]
+            cleaned = f"AP-{switch_id}-{tail}"
+        return cleaned[:40]
+
+    @staticmethod
+    def _safe_ipv4(val: Any) -> str:
+        s = str(val or "").strip().split("/")[0]
+        if re.match(r"^\d{1,3}(\.\d{1,3}){3}$", s):
+            return s
+        return "0.0.0.0"
+
+    def _upsert_discovered_ap(
+        self,
+        *,
+        raw_name: str,
+        ap_ip: Any,
+        ap_model: str,
+        speed_mbps: str,
+        floor: str | None,
+        parent_switch_id: str,
+        parent_port: str,
+        vlan_val: int | None,
+        mac_norm: str | None,
+        is_up: bool,
+        now: str,
+    ) -> str:
+        ap_id = self._clean_ap_id(raw_name, parent_switch_id, parent_port)
+        safe_ip = self._safe_ipv4(ap_ip)
+        status_str = "up" if is_up else "down"
+        sql_pg = """INSERT INTO network_devices (
+            switch_id, hostname, mgmt_ip, vendor, model, os_version,
+            port_count, uplink_count, port_speed_spec, poe_capable, device_role,
+            floor, idf_room, rack_name, rack_unit,
+            parent_device_id, uplink_port, parent_port, device_status,
+            ap_vlan, ap_mac, led_mode, created_at
+        ) VALUES (?, ?, ?, 'Wireless AP', ?, 'AP OS', 1, 0, ?, ?, 'wireless_ap', ?, ?, 'Ceiling Mount', '—', ?, 'eth0', ?, ?, ?, ?, 'normal', ?)
+        ON CONFLICT (switch_id) DO UPDATE SET
+            mgmt_ip = CASE WHEN EXCLUDED.mgmt_ip::text <> '0.0.0.0' THEN EXCLUDED.mgmt_ip ELSE network_devices.mgmt_ip END,
+            model = COALESCE(NULLIF(EXCLUDED.model, 'Wireless AP (LLDP)'), network_devices.model),
+            floor = COALESCE(EXCLUDED.floor, network_devices.floor),
+            parent_device_id = EXCLUDED.parent_device_id,
+            parent_port = EXCLUDED.parent_port,
+            device_status = EXCLUDED.device_status,
+            ap_vlan = COALESCE(EXCLUDED.ap_vlan, network_devices.ap_vlan),
+            ap_mac = COALESCE(EXCLUDED.ap_mac, network_devices.ap_mac)"""
+        sql_sqlite = sql_pg.replace("EXCLUDED.mgmt_ip::text", "EXCLUDED.mgmt_ip")
+        self.db.execute(
+            sql_pg if self.db.is_postgres else sql_sqlite,
+            (
+                ap_id,
+                f"{ap_id.lower()}.local",
+                safe_ip,
+                ap_model or "Wireless AP (LLDP)",
+                speed_mbps or "1000M",
+                self._bool_val(False),
+                floor,
+                f"{floor or 'Office'} Ceiling",
+                parent_switch_id,
+                parent_port,
+                status_str,
+                vlan_val,
+                mac_norm,
+                now,
+            ),
+        )
+        return ap_id
+
+    def sync_aps_from_switch_bindings(self, now: str | None = None) -> int:
+        """檢視所有交換器埠位之 active_bindings，凡偵測為無線 AP 的埠位即自動同步至 network_devices (wireless_ap)。"""
+        now_ts = now or _now_iso()
+        devs = self.db.fetch_all("SELECT switch_id, hostname, device_role, floor FROM network_devices")
+        dev_by_id = {d["switch_id"]: d for d in devs}
+        non_ap_names = {
+            d["switch_id"].lower()
+            for d in devs
+            if d.get("device_role") != "wireless_ap"
+        } | {
+            str(d.get("hostname") or "").split(".")[0].lower()
+            for d in devs
+            if d.get("device_role") != "wireless_ap" and d.get("hostname")
+        }
+
+        bindings = self.db.fetch_all("SELECT * FROM active_bindings")
+        synced = 0
+        for b in bindings:
+            neighbor = str(b.get("lldp_neighbor") or "").strip()
+            dhcp_host = str(b.get("dhcp_hostname") or "").strip()
+            lldp_type = str(b.get("lldp_device_type") or "").strip()
+            port_role = str(b.get("port_role") or "").strip().lower()
+
+            # 避免將既有非 AP 設備（交換器、防火牆、伺服器）誤歸類為 AP
+            neigh_key = neighbor.split("(")[0].strip().split(".")[0].lower()
+            if neigh_key and neigh_key in non_ap_names:
+                continue
+
+            is_ap = (
+                port_role == "ap"
+                or lldp_type.lower() == "wireless ap"
+                or is_wireless_ap_candidate(neighbor=neighbor, sys_desc=dhcp_host, lldp_type=lldp_type)
+            )
+            if not is_ap:
+                continue
+
+            sw = dev_by_id.get(b["switch_id"]) or {}
+            # 確保該交換器埠位在面板上標記為 AP 埠
+            if port_role != "ap" or lldp_type != "Wireless AP":
+                self.db.execute(
+                    "UPDATE active_bindings SET port_role = 'ap', lldp_device_type = 'Wireless AP' "
+                    "WHERE switch_id = ? AND switch_port = ?",
+                    (b["switch_id"], b["switch_port"]),
+                )
+
+            raw_name = neighbor or dhcp_host or f"AP-{b['switch_id']}-{str(b['switch_port']).split('/')[-1]}"
+            self._upsert_discovered_ap(
+                raw_name=raw_name,
+                ap_ip=b.get("ip_address") or "0.0.0.0",
+                ap_model="Wireless AP (LLDP)",
+                speed_mbps=str(b.get("speed_mbps") or "1000M"),
+                floor=sw.get("floor"),
+                parent_switch_id=b["switch_id"],
+                parent_port=b["switch_port"],
+                vlan_val=b.get("vlan"),
+                mac_norm=str(b["mac_address"]) if b.get("mac_address") else None,
+                is_up=(b.get("port_status") == "up"),
+                now=now_ts,
+            )
+            synced += 1
+        return synced
+
+    def sync_switch_parents_from_lldp(self) -> int:
+        """依據交換器埠位上的 LLDP 鄰居名稱/IP，自動建立設備間的實體上下游連線關係（防循環）。"""
+        rank_map = {"firewall": 0, "core_switch": 1, "access_switch": 2, "server": 3, "wireless_ap": 4}
+        devs = self.db.fetch_all("SELECT switch_id, hostname, mgmt_ip, device_role, parent_device_id FROM network_devices")
+        dev_by_id = {d["switch_id"]: d for d in devs}
+        lookup: dict[str, str] = {}
+        for d in devs:
+            sid = d["switch_id"]
+            lookup[sid.lower()] = sid
+            if d.get("hostname"):
+                h = str(d["hostname"]).strip().lower()
+                lookup[h] = sid
+                lookup[h.split(".")[0]] = sid
+            if d.get("mgmt_ip") and str(d["mgmt_ip"]) != "0.0.0.0":
+                lookup[str(d["mgmt_ip"]).strip()] = sid
+
+        parent_of: dict[str, str | None] = {
+            d["switch_id"]: (d["parent_device_id"] if d.get("parent_device_id") in dev_by_id else None)
+            for d in devs
+        }
+
+        def _would_cycle(child_id: str, new_parent: str) -> bool:
+            cur: str | None = new_parent
+            seen: set[str] = {child_id}
+            while cur:
+                if cur in seen:
+                    return True
+                seen.add(cur)
+                cur = parent_of.get(cur)
+            return False
+
+        bindings = self.db.fetch_all(
+            "SELECT switch_id, switch_port, lldp_neighbor, ip_address FROM active_bindings "
+            "WHERE lldp_neighbor IS NOT NULL OR ip_address IS NOT NULL"
+        )
+        linked = 0
+        for b in bindings:
+            sw_id = b["switch_id"]
+            if sw_id not in dev_by_id:
+                continue
+            neigh_raw = str(b.get("lldp_neighbor") or "").split("(")[0].strip().lower()
+            ip_raw = str(b.get("ip_address") or "").strip()
+            peer_id = (
+                lookup.get(neigh_raw)
+                or lookup.get(neigh_raw.split(".")[0])
+                or lookup.get(ip_raw)
+            )
+            if not peer_id or peer_id == sw_id:
+                continue
+
+            sw_rank = rank_map.get(dev_by_id[sw_id]["device_role"], 5)
+            peer_rank = rank_map.get(dev_by_id[peer_id]["device_role"], 5)
+
+            # 階層較高者作為父節點（Firewall -> Core -> Access -> Server/AP）
+            if sw_rank < peer_rank:
+                if not parent_of.get(peer_id) and not _would_cycle(peer_id, sw_id):
+                    self.db.execute(
+                        "UPDATE network_devices SET parent_device_id = ?, parent_port = COALESCE(parent_port, ?) WHERE switch_id = ?",
+                        (sw_id, b["switch_port"], peer_id),
+                    )
+                    parent_of[peer_id] = sw_id
+                    linked += 1
+            elif peer_rank < sw_rank:
+                if not parent_of.get(sw_id) and not _would_cycle(sw_id, peer_id):
+                    self.db.execute(
+                        "UPDATE network_devices SET parent_device_id = ?, uplink_port = COALESCE(uplink_port, ?) WHERE switch_id = ?",
+                        (peer_id, b["switch_port"], sw_id),
+                    )
+                    parent_of[sw_id] = peer_id
+                    linked += 1
+            else:
+                # 同階層串接（例如 Access Switch 串聯）：將無父節點者接到已有父節點或 ID 較小者
+                if parent_of.get(sw_id) and not parent_of.get(peer_id) and not _would_cycle(peer_id, sw_id):
+                    self.db.execute(
+                        "UPDATE network_devices SET parent_device_id = ?, parent_port = COALESCE(parent_port, ?) WHERE switch_id = ?",
+                        (sw_id, b["switch_port"], peer_id),
+                    )
+                    parent_of[peer_id] = sw_id
+                    linked += 1
+                elif not parent_of.get(sw_id) and not parent_of.get(peer_id) and sw_id < peer_id and not _would_cycle(peer_id, sw_id):
+                    self.db.execute(
+                        "UPDATE network_devices SET parent_device_id = ?, parent_port = COALESCE(parent_port, ?) WHERE switch_id = ?",
+                        (sw_id, b["switch_port"], peer_id),
+                    )
+                    parent_of[peer_id] = sw_id
+                    linked += 1
+        return linked
+
 
