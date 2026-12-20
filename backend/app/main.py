@@ -180,6 +180,15 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def _no_stale_static_cache(request: Any, call_next: Any):
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.endswith((".html", ".js", ".css")):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
+
+
 @app.get("/api/health")
 def health_check() -> dict[str, Any]:
     total_floors = db.fetch_one("SELECT COUNT(*) AS c FROM floorplans") or {"c": 0}
@@ -476,7 +485,15 @@ def delete_seat(seat_id: str) -> dict[str, Any]:
 
 @app.get("/api/topology")
 def get_network_topology() -> dict[str, Any]:
-    """回傳完整 L2/L3 網路拓撲節點與連線（含即時頻寬利用率、封包遺失率與各單位座位數）。"""
+    """回傳完整 L2/L3 網路拓撲節點與連線（含即時頻寬利用率、封包遺失率、LLDP 自動串聯與階層補齊連線）。"""
+    assert discovery_service is not None
+    # 自動從交換器埠位同步無線 AP 與 LLDP 上下游關係
+    try:
+        discovery_service.sync_aps_from_switch_bindings()
+        discovery_service.sync_switch_parents_from_lldp()
+    except Exception:
+        pass
+
     devs = db.fetch_all("SELECT * FROM network_devices ORDER BY device_role, switch_id")
     bindings = db.fetch_all("SELECT * FROM active_bindings")
     seats = [_normalize_row(r) for r in db.fetch_all(SEAT_TOPOLOGY_SQL)]
@@ -490,13 +507,20 @@ def get_network_topology() -> dict[str, Any]:
         if s.get("switch_id"):
             seats_by_sw.setdefault(s["switch_id"], []).append(s)
 
+    dev_ids = {d["switch_id"] for d in devs}
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
+    parent_map: dict[str, str] = {}
+    edge_pairs: set[tuple[str, str]] = set()
+    warn_util = float(db.get_setting("traffic_warn_pct", "75"))
+    warn_loss = float(db.get_setting("packet_loss_warn_pct", "0.5"))
 
     for d in devs:
         sid = d["switch_id"]
         sw_ports = bindings_by_sw.get(sid, [])
         sw_seats = seats_by_sw.get(sid, [])
+        raw_parent = d.get("parent_device_id")
+        valid_parent = raw_parent if (raw_parent and raw_parent in dev_ids and raw_parent != sid) else None
         node = {
             "id": sid,
             "hostname": d["hostname"],
@@ -509,7 +533,8 @@ def get_network_topology() -> dict[str, Any]:
             "idf_room": d.get("idf_room"),
             "rack_name": d.get("rack_name"),
             "rack_unit": d.get("rack_unit"),
-            "parent_device_id": d.get("parent_device_id"),
+            "parent_device_id": valid_parent,
+            "effective_parent_id": valid_parent,
             "uplink_port": d.get("uplink_port"),
             "parent_port": d.get("parent_port"),
             "device_status": d.get("device_status") or "up",
@@ -525,11 +550,10 @@ def get_network_topology() -> dict[str, Any]:
         }
         nodes.append(node)
 
-        if d.get("parent_device_id"):
-            # 找出對應連線的最高負載 / 封包遺失率
+        if valid_parent:
             parent_ports = [p.strip() for p in str(d.get("parent_port") or "").split(",") if p.strip()]
             matched_bindings = [
-                b for b in bindings_by_sw.get(d["parent_device_id"], [])
+                b for b in bindings_by_sw.get(valid_parent, [])
                 if b["switch_port"] in parent_ports
             ]
             max_util = max((float(b.get("utilization_pct") or 0.0) for b in matched_bindings), default=0.0)
@@ -538,9 +562,11 @@ def get_network_topology() -> dict[str, Any]:
             total_tx = round(sum(float(b.get("tx_mbps") or 0.0) for b in matched_bindings), 1)
             link_speed = matched_bindings[0]["speed_mbps"] if matched_bindings else d.get("port_speed_spec")
             link_status = "down" if (d.get("device_status") == "down") else "up"
+            parent_map[sid] = valid_parent
+            edge_pairs.add((valid_parent, sid))
             edges.append(
                 {
-                    "source": d["parent_device_id"],
+                    "source": valid_parent,
                     "target": sid,
                     "source_port": d.get("parent_port"),
                     "target_port": d.get("uplink_port"),
@@ -550,11 +576,73 @@ def get_network_topology() -> dict[str, Any]:
                     "packet_loss_pct": max_loss,
                     "rx_mbps": total_rx,
                     "tx_mbps": total_tx,
-                    "congested": max_util >= float(db.get_setting("traffic_warn_pct", "75")) or max_loss >= float(db.get_setting("packet_loss_warn_pct", "0.5")),
+                    "congested": max_util >= warn_util or max_loss >= warn_loss,
+                    "inferred": False,
                 }
             )
 
-    assert discovery_service is not None
+    # 自動為尚未指定上層的納管設備補上邏輯階層連線，確保新增設備加入後自動串聯不孤立
+    firewalls = [n for n in nodes if n["device_role"] == "firewall"]
+    cores = [n for n in nodes if n["device_role"] == "core_switch"]
+    accesses = [n for n in nodes if n["device_role"] == "access_switch"]
+    primary_fw = firewalls[0]["id"] if firewalls else None
+    primary_core = cores[0]["id"] if cores else None
+    primary_acc = accesses[0]["id"] if accesses else None
+    root_id = primary_fw or primary_core or primary_acc or (nodes[0]["id"] if nodes else None)
+
+    def _creates_cycle(child: str, cand_parent: str) -> bool:
+        cur: str | None = cand_parent
+        seen: set[str] = {child}
+        while cur:
+            if cur in seen:
+                return True
+            seen.add(cur)
+            cur = parent_map.get(cur)
+        return False
+
+    for n in nodes:
+        nid = n["id"]
+        if nid == root_id or nid in parent_map:
+            continue
+        role = n["device_role"]
+        fl = n.get("floor")
+        cand: str | None = None
+        if role == "firewall":
+            cand = primary_fw
+        elif role == "core_switch":
+            cand = primary_fw or (primary_core if primary_core != nid else None)
+        elif role == "access_switch":
+            cand = primary_core or primary_fw or (primary_acc if primary_acc != nid else None)
+        elif role == "wireless_ap":
+            same_fl_sw = next((a["id"] for a in accesses if fl and a.get("floor") == fl), None)
+            cand = same_fl_sw or primary_acc or primary_core or primary_fw
+        elif role == "server":
+            same_fl_sw = next((s["id"] for s in (cores + accesses) if fl and s.get("floor") == fl), None)
+            cand = same_fl_sw or primary_core or primary_acc or primary_fw
+        else:
+            cand = root_id
+
+        if cand and cand != nid and (cand, nid) not in edge_pairs and not _creates_cycle(nid, cand):
+            parent_map[nid] = cand
+            edge_pairs.add((cand, nid))
+            n["effective_parent_id"] = cand
+            edges.append(
+                {
+                    "source": cand,
+                    "target": nid,
+                    "source_port": None,
+                    "target_port": None,
+                    "speed": "Auto",
+                    "status": "down" if n["device_status"] == "down" else "up",
+                    "utilization_pct": 0.0,
+                    "packet_loss_pct": 0.0,
+                    "rx_mbps": 0.0,
+                    "tx_mbps": 0.0,
+                    "congested": False,
+                    "inferred": True,
+                }
+            )
+
     rca_by_device: dict[str, Any] = {}
     for d in devs:
         try:
@@ -800,6 +888,11 @@ def list_wireless_aps(
     q: str | None = Query(default=None),
 ) -> dict[str, Any]:
     """列出所有納管無線基地台 (Wireless AP) 監控清單，含連接交換器/埠位、IP、VLAN、PoE、LED 定位狀態與架構拓撲資料。"""
+    if discovery_service is not None:
+        try:
+            discovery_service.sync_aps_from_switch_bindings()
+        except Exception:
+            pass
     all_devs = db.fetch_all("SELECT * FROM network_devices")
     dev_by_id = {d["switch_id"]: d for d in all_devs}
     aps_raw = [d for d in all_devs if d.get("device_role") == "wireless_ap"]
@@ -903,6 +996,20 @@ def list_wireless_aps(
         for d in all_devs if d.get("device_role") == "access_switch"
     ]
     return {"summary": summary, "items": filtered, "cores": cores, "switches": switches}
+
+
+@app.post("/api/aps/sync-from-switches")
+def sync_aps_from_switches() -> dict[str, Any]:
+    """立即從交換器既有埠位（LLDP/PoE/AP 標記）同步所有無線 AP 至監控清單。"""
+    assert discovery_service is not None
+    synced = discovery_service.sync_aps_from_switch_bindings()
+    linked = discovery_service.sync_switch_parents_from_lldp()
+    return {
+        "status": "ok",
+        "synced_aps": synced,
+        "linked_switches": linked,
+        "message": f"已從交換器埠位同步 {synced} 顆無線 AP，並更新 {linked} 條 LLDP 上下游連線",
+    }
 
 
 @app.post("/api/aps/{ap_id}/led")

@@ -26,8 +26,12 @@ STANDARD_OIDS = {
     "dot1qTpFdbPort": "1.3.6.1.2.1.17.7.1.2.2.1.2",
     "dot1qPvid": "1.3.6.1.2.1.17.7.1.4.5.1.1",
     "lldpLocPortId": "1.0.8802.1.1.2.1.3.7.1.3",
+    "lldpLocPortDesc": "1.0.8802.1.1.2.1.3.7.1.4",
+    "lldpRemChassisId": "1.0.8802.1.1.2.1.4.1.1.5",
     "lldpRemSysName": "1.0.8802.1.1.2.1.4.1.1.9",
     "lldpRemSysDesc": "1.0.8802.1.1.2.1.4.1.1.10",
+    "lldpRemSysCapSupported": "1.0.8802.1.1.2.1.4.1.1.11",
+    "lldpRemSysCapEnabled": "1.0.8802.1.1.2.1.4.1.1.12",
     "lldpRemManAddrIfId": "1.0.8802.1.1.2.1.4.2.1.4",
     "pethPsePortDetectionStatus": "1.3.6.1.2.1.105.1.1.1.6",
     "ipNetToMediaPhysAddress": "1.3.6.1.2.1.4.22.1.2",
@@ -37,6 +41,78 @@ PHYS_PORT_RE = re.compile(
     r"^(\d+/\d+/\d+|\d+/\d+|\d{1,3}|[A-H]\d{1,2}|(Gi|Fa|Te|Tw|Eth|Ethernet|ge-|xe-|et-|port)\S+)$",
     re.IGNORECASE,
 )
+
+# 精準辨識無線 AP 命名與 LLDP 系統描述（避免誤判 laptop / app / map / switch）
+AP_TOKEN_RE = re.compile(
+    r"(?:^|[\s_\-/\.])(?:i?ap|wap|uap)(?:[\s_\-/\.]?\d+|[\s_\-/\.][a-z0-9]|$)|aruba[\s_\-]?ap|ap\d{2,4}",
+    re.IGNORECASE,
+)
+AP_EXPLICIT_KEYWORDS = (
+    "arubaos (model:",
+    "aos-10",
+    "aos10",
+    "instant ap",
+    "access point",
+    "wireless ap",
+    "wlan",
+    "wi-fi",
+    "wifi",
+    "capwap",
+    "ruckus",
+    "unifi",
+    "meraki mr",
+    "air-ap",
+)
+SWITCH_HINT_KEYWORDS = (
+    "arubaos-cx",
+    "aoscx",
+    "procurve",
+    "switch",
+    "catalyst",
+    "nexus",
+    "juniper ex",
+)
+
+
+def has_wlan_ap_capability(raw_cap: str | None) -> bool:
+    """依 IEEE 802.1AB LLDP-MIB (LldpSystemCapabilitiesMap) 判斷是否具 wlanAccessPoint (bit 3, 0x10)。"""
+    if not raw_cap:
+        return False
+    low = raw_cap.strip().lower()
+    if "wlan" in low or "accesspoint" in low:
+        return True
+    cleaned = re.sub(r"^0x", "", low)
+    hex_bytes = re.findall(r"[0-9a-f]{2}", cleaned)
+    if hex_bytes:
+        try:
+            first_byte = int(hex_bytes[0], 16)
+            return bool(first_byte & 0x10)
+        except ValueError:
+            return False
+    return False
+
+
+def is_wireless_ap_candidate(
+    neighbor: str | None = None,
+    sys_desc: str | None = None,
+    if_alias: str | None = None,
+    cap_enabled: str | None = None,
+    lldp_type: str | None = None,
+) -> bool:
+    """綜合判斷交換器埠位是否連接無線 AP（LLDP Capability / 系統描述 / 名稱 / 埠位備註）。"""
+    if (lldp_type or "").strip().lower() == "wireless ap":
+        return True
+    if has_wlan_ap_capability(cap_enabled):
+        return True
+    combined = f"{neighbor or ''} {sys_desc or ''} {if_alias or ''}".strip()
+    if not combined:
+        return False
+    low = combined.lower()
+    if any(k in low for k in AP_EXPLICIT_KEYWORDS):
+        return True
+    if any(k in low for k in SWITCH_HINT_KEYWORDS):
+        return False
+    return bool(AP_TOKEN_RE.search(combined))
 
 
 def is_snmp_configured() -> bool:
@@ -149,6 +225,7 @@ class SnmpSwitchCollector(SwitchCollector):
         if not if_names:
             raise RuntimeError(f"SNMP 連線成功但 {host} 未回傳任何介面 (IF-MIB ifName 為空)")
 
+        if_alias_map = snmp_walk_oid(host, STANDARD_OIDS["ifAlias"], dev)
         admin_map = snmp_walk_oid(host, STANDARD_OIDS["ifAdminStatus"], dev)
         oper_map = snmp_walk_oid(host, STANDARD_OIDS["ifOperStatus"], dev)
         speed_map = snmp_walk_oid(host, STANDARD_OIDS["ifHighSpeed"], dev)
@@ -156,8 +233,11 @@ class SnmpSwitchCollector(SwitchCollector):
         fdb_map = snmp_walk_oid(host, STANDARD_OIDS["dot1qTpFdbPort"], dev)
         pvid_map = snmp_walk_oid(host, STANDARD_OIDS["dot1qPvid"], dev)
         lldp_loc = snmp_walk_oid(host, STANDARD_OIDS["lldpLocPortId"], dev)
+        lldp_loc_desc = snmp_walk_oid(host, STANDARD_OIDS["lldpLocPortDesc"], dev)
+        lldp_chassis = snmp_walk_oid(host, STANDARD_OIDS["lldpRemChassisId"], dev)
         lldp_rem = snmp_walk_oid(host, STANDARD_OIDS["lldpRemSysName"], dev)
         lldp_desc = snmp_walk_oid(host, STANDARD_OIDS["lldpRemSysDesc"], dev)
+        lldp_cap = snmp_walk_oid(host, STANDARD_OIDS["lldpRemSysCapEnabled"], dev)
         lldp_man = snmp_walk_oid(host, STANDARD_OIDS["lldpRemManAddrIfId"], dev)
         poe_map = snmp_walk_oid(host, STANDARD_OIDS["pethPsePortDetectionStatus"], dev)
 
@@ -166,6 +246,31 @@ class SnmpSwitchCollector(SwitchCollector):
         for idx, name in if_names.items():
             if PHYS_PORT_RE.match(name.strip()):
                 if_to_port[idx] = name.strip()
+
+        port_names_set = set(if_to_port.values())
+        port_lower_map = {p.lower(): p for p in port_names_set}
+        port_tail_map: dict[str, str] = {}
+        for p in port_names_set:
+            tail = p.split("/")[-1].lower()
+            port_tail_map.setdefault(tail, p)
+
+        def _resolve_lldp_port(loc_num: str) -> str:
+            for cand in (lldp_loc.get(loc_num, "").strip(), lldp_loc_desc.get(loc_num, "").strip()):
+                if not cand:
+                    continue
+                if cand in port_names_set:
+                    return cand
+                if cand.lower() in port_lower_map:
+                    return port_lower_map[cand.lower()]
+                c_tail = cand.split("/")[-1].lower()
+                if c_tail in port_tail_map:
+                    return port_tail_map[c_tail]
+            if loc_num in if_to_port:
+                return if_to_port[loc_num]
+            br_if = bridge_to_if.get(loc_num)
+            if br_if and br_if in if_to_port:
+                return if_to_port[br_if]
+            return lldp_loc.get(loc_num, "").strip() or lldp_loc_desc.get(loc_num, "").strip()
 
         # 解析 Q-BRIDGE-MIB FDB: suffix = "<vlan>.<m1>.<m2>.<m3>.<m4>.<m5>.<m6>" -> bridgePort
         mac_by_if: dict[str, tuple[str, int | None]] = {}
@@ -189,27 +294,42 @@ class SnmpSwitchCollector(SwitchCollector):
                 if_idx = bridge_to_if.get(br_port, br_port)
                 pvid_by_if[if_idx] = int(val)
 
-        # LLDP 鄰居對照（名稱、系統描述、管理 IP）
+        # LLDP 鄰居對照（名稱、系統描述、能力位元、Chassis MAC、管理 IP）
         lldp_by_port: dict[str, str] = {}
         lldp_desc_by_port: dict[str, str] = {}
+        lldp_cap_by_port: dict[str, str] = {}
+        lldp_mac_by_port: dict[str, str] = {}
         lldp_ip_by_port: dict[str, str] = {}
         for suffix, rem_name in lldp_rem.items():
             segs = suffix.split(".")
             if len(segs) >= 2 and rem_name:
-                loc_port = lldp_loc.get(segs[1], "")
+                loc_port = _resolve_lldp_port(segs[1])
                 if loc_port:
                     lldp_by_port[loc_port] = rem_name
         for suffix, desc_val in lldp_desc.items():
             segs = suffix.split(".")
             if len(segs) >= 2 and desc_val:
-                loc_port = lldp_loc.get(segs[1], "")
+                loc_port = _resolve_lldp_port(segs[1])
                 if loc_port:
                     lldp_desc_by_port[loc_port] = desc_val
+        for suffix, cap_val in lldp_cap.items():
+            segs = suffix.split(".")
+            if len(segs) >= 2 and cap_val:
+                loc_port = _resolve_lldp_port(segs[1])
+                if loc_port:
+                    lldp_cap_by_port[loc_port] = cap_val
+        for suffix, ch_val in lldp_chassis.items():
+            segs = suffix.split(".")
+            if len(segs) >= 2 and ch_val:
+                loc_port = _resolve_lldp_port(segs[1])
+                mac_c = _normalize_snmp_mac(ch_val)
+                if loc_port and mac_c:
+                    lldp_mac_by_port[loc_port] = mac_c
         for suffix in lldp_man.keys():
             # suffix: <timeMark>.<locPortNum>.<remIdx>.<addrSubtype=1>.<addrLen=4>.<ip1>.<ip2>.<ip3>.<ip4>
             segs = suffix.split(".")
             if len(segs) >= 9 and segs[3] == "1" and segs[4] == "4":
-                loc_port = lldp_loc.get(segs[1], "")
+                loc_port = _resolve_lldp_port(segs[1])
                 if loc_port:
                     lldp_ip_by_port[loc_port] = ".".join(segs[5:9])
 
@@ -241,15 +361,23 @@ class SnmpSwitchCollector(SwitchCollector):
                 speed_label = f"{spd_int}M"
 
             mac_addr, fdb_vlan = mac_by_if.get(if_idx, (None, None))
+            if not mac_addr:
+                mac_addr = lldp_mac_by_port.get(port_name)
             vlan_id = fdb_vlan or pvid_by_if.get(if_idx)
             neighbor = lldp_by_port.get(port_name)
             sys_desc = lldp_desc_by_port.get(port_name)
+            cap_val = lldp_cap_by_port.get(port_name)
+            if_alias = if_alias_map.get(if_idx, "").strip() or None
             mgmt_ip = lldp_ip_by_port.get(port_name)
             p_tail = port_name.split("/")[-1]
             poe_status = poe_by_portnum.get(p_tail, "off")
-            combined_lldp = f"{neighbor or ''} {sys_desc or ''}".lower()
-            if any(k in combined_lldp for k in ("arubaos (model:", "instant", "access point", "wireless ap", "iap-", "ap-", "uap", "ruckus", "meraki mr")):
+
+            if is_wireless_ap_candidate(neighbor=neighbor, sys_desc=sys_desc, if_alias=if_alias, cap_enabled=cap_val):
                 dev_type = "Wireless AP"
+                if not neighbor:
+                    neighbor = if_alias or (f"AP-{mac_addr.replace(':', '')[-6:].upper()}" if mac_addr else None)
+            elif any(k in f"{neighbor or ''} {sys_desc or ''}".lower() for k in SWITCH_HINT_KEYWORDS):
+                dev_type = "Switch"
             else:
                 dev_type = NetmikoSwitchCollector._classify_lldp(neighbor, poe_status)
 

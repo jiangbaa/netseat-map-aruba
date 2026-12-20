@@ -830,59 +830,148 @@ function renderTopologyView() {
   const { nodes, edges } = state.topology;
   const impactedSet = new Set(state.activeRca ? state.activeRca.impacted_device_ids : []);
 
-  // Dynamic hierarchical layout supporting any number of switches/servers/APs
-  const pos = {};
-  const firewalls = nodes.filter(n => n.device_role === 'firewall');
-  const cores = nodes.filter(n => n.device_role === 'core_switch');
-  const accessList = nodes.filter(n => n.device_role === 'access_switch');
-  const coreServers = nodes.filter(n => n.device_role === 'server' && cores.some(c => c.id === n.parent_device_id));
+  if (!nodes || !nodes.length) {
+    svg.setAttribute('viewBox', '0 0 1180 320');
+    svg.innerHTML = `<text x="590" y="160" text-anchor="middle" fill="#64748b" font-size="14">尚未納管網路設備：請點擊右上角「＋ 新增設備」加入交換器、防火牆或無線 AP。</text>`;
+    renderTopoInspector();
+    return;
+  }
 
-  firewalls.forEach((f, i) => { pos[f.id] = { x: 590 + i * 280, y: 62, w: 268, h: 64 }; });
-  cores.forEach((c, i) => { pos[c.id] = { x: 590 + i * 310, y: 185, w: 296, h: 68 }; });
-
-  const leftSrv = coreServers.slice(0, Math.ceil(coreServers.length / 2));
-  const rightSrv = coreServers.slice(Math.ceil(coreServers.length / 2));
-  leftSrv.forEach((s, i) => { pos[s.id] = { x: 140, y: 80 + i * 74, w: 224, h: 54 }; });
-  rightSrv.forEach((s, i) => { pos[s.id] = { x: 1040, y: 80 + i * 74, w: 224, h: 54 }; });
-
-  const accCount = Math.max(1, accessList.length);
-  const accSpan = accCount === 1 ? 0 : Math.min(980, (accCount - 1) * 280);
-  const accStart = 590 - accSpan / 2;
-  const accStep = accCount === 1 ? 0 : accSpan / (accCount - 1);
-
-  accessList.forEach((sw, idx) => {
-    const cx = Math.round(accStart + idx * accStep);
-    pos[sw.id] = { x: cx, y: 356, w: Math.min(180, Math.max(148, 1080 / accCount - 14)), h: 78 };
-
-    const aps = nodes.filter(n => n.device_role === 'wireless_ap' && n.parent_device_id === sw.id);
-    aps.forEach((ap, ai) => {
-      const offset = aps.length > 1 ? (ai - (aps.length - 1) / 2) * 86 : 0;
-      pos[ap.id] = { x: cx + offset, y: 504, w: 78, h: 48 };
-    });
-
-    const swSrvs = nodes.filter(n => n.device_role === 'server' && n.parent_device_id === sw.id);
-    swSrvs.forEach((sv, si) => {
-      pos[sv.id] = { x: cx, y: 584 + si * 46, w: 162, h: 44 };
-    });
+  // 建立子節點 -> 有效父節點對照，讓子設備依父節點 X 座標排序以減少連線交錯
+  const effectiveParent = {};
+  edges.forEach(e => {
+    if (!effectiveParent[e.target]) effectiveParent[e.target] = e.source;
+  });
+  nodes.forEach(n => {
+    if (!effectiveParent[n.id] && (n.effective_parent_id || n.parent_device_id)) {
+      effectiveParent[n.id] = n.effective_parent_id || n.parent_device_id;
+    }
   });
 
+  // 依角色分層（涵蓋所有設備，不遺漏任何新加入節點）
+  const knownRoles = new Set(['firewall', 'core_switch', 'access_switch', 'wireless_ap', 'server']);
+  const tierDefs = [
+    { key: 'firewall', label: '邊界防火牆（Edge Firewall）', color: '#b45309', items: nodes.filter(n => n.device_role === 'firewall'), w: 236, h: 64, maxCols: 4, gapX: 28, rowGapY: 22 },
+    { key: 'core_switch', label: '核心層交換器（Core Switches）', color: '#1d4ed8', items: nodes.filter(n => n.device_role === 'core_switch'), w: 244, h: 68, maxCols: 4, gapX: 28, rowGapY: 22 },
+    { key: 'access_switch', label: '接入層交換器（Access Switches）', color: '#0f766e', items: nodes.filter(n => n.device_role === 'access_switch'), w: 194, h: 76, maxCols: 6, gapX: 22, rowGapY: 26 },
+    { key: 'wireless_ap', label: '無線基地台（Wireless AP · PoE+）', color: '#0369a1', items: nodes.filter(n => n.device_role === 'wireless_ap'), w: 142, h: 58, maxCols: 7, gapX: 18, rowGapY: 22 },
+    { key: 'server', label: '伺服器與監控主機（Servers & Hosts）', color: '#475569', items: nodes.filter(n => n.device_role === 'server' || !knownRoles.has(n.device_role)), w: 198, h: 56, maxCols: 5, gapX: 22, rowGapY: 22 },
+  ].filter(t => t.items.length > 0);
+
+  // 先計算所需畫布寬度（確保同列節點永遠不重疊）
+  const padX = 44;
+  let canvasW = 1180;
+  tierDefs.forEach(t => {
+    const cols = Math.min(t.maxCols, t.items.length);
+    const neededW = cols * t.w + Math.max(0, cols - 1) * t.gapX + padX * 2;
+    if (neededW > canvasW) canvasW = neededW;
+  });
+
+  const pos = {};
+  const tierHeaders = [];
+  let curY = 26;
+  const tierGapY = 64;
+
+  tierDefs.forEach((tier, tIdx) => {
+    // 依父節點 X 座標排序，讓連線更垂直整齊
+    const sorted = [...tier.items].sort((a, b) => {
+      const pa = pos[effectiveParent[a.id]];
+      const pb = pos[effectiveParent[b.id]];
+      const ax = pa ? pa.x : 99999;
+      const bx = pb ? pb.x : 99999;
+      if (ax !== bx) return ax - bx;
+      const fa = String(a.floor || '');
+      const fb = String(b.floor || '');
+      if (fa !== fb) return fa.localeCompare(fb);
+      return a.id.localeCompare(b.id);
+    });
+
+    tierHeaders.push({ y: curY + 12, label: `${tier.label}（${sorted.length}）`, color: tier.color });
+    curY += 24;
+
+    const cols = Math.min(tier.maxCols, sorted.length);
+    const rowsCount = Math.ceil(sorted.length / cols);
+    for (let r = 0; r < rowsCount; r++) {
+      const slice = sorted.slice(r * cols, (r + 1) * cols);
+      const rowW = slice.length * tier.w + Math.max(0, slice.length - 1) * tier.gapX;
+      const startX = (canvasW - rowW) / 2;
+      const cy = curY + tier.h / 2;
+      slice.forEach((n, ci) => {
+        const cx = Math.round(startX + tier.w / 2 + ci * (tier.w + tier.gapX));
+        pos[n.id] = { x: cx, y: Math.round(cy), w: tier.w, h: tier.h, rowKey: `${tier.key}-${r}` };
+      });
+      curY += tier.h + (r < rowsCount - 1 ? tier.rowGapY : 0);
+    }
+    if (tIdx < tierDefs.length - 1) curY += tierGapY;
+  });
+
+  const canvasH = Math.max(460, curY + 34);
+  svg.setAttribute('viewBox', `0 0 ${canvasW} ${canvasH}`);
+  svg.style.minWidth = `${Math.min(canvasW, 1360)}px`;
+
+  // 繪製平滑連線（父節點下緣 -> 子節點上緣；同列串聯採上方弧線，絕不穿過其他卡片）
   let edgesHtml = '';
-  edges.forEach(e => {
+  edges.forEach((e, idx) => {
     const p1 = pos[e.source];
     const p2 = pos[e.target];
     if (!p1 || !p2) return;
     const isImpacted = impactedSet.has(e.target);
-    const color = e.status === 'down' || isImpacted ? '#dc2626' : e.congested ? '#d97706' : '#3b82f6';
-    const dash = e.status === 'down' ? '5 4' : '';
-    const mx = (p1.x + p2.x) / 2;
-    const my = (p1.y + p2.y) / 2;
-    edgesHtml += `<line x1="${p1.x}" y1="${p1.y}" x2="${p2.x}" y2="${p2.y}" stroke="${color}" stroke-width="${e.speed === '10G' ? 2.4 : 1.4}" stroke-dasharray="${dash}" opacity="0.82"/>`;
-    if (e.speed === '10G' && (e.congested || cores.some(c => c.id === e.source))) {
+    const isDown = e.status === 'down' || isImpacted;
+    const isInferred = Boolean(e.inferred);
+    const color = isDown ? '#dc2626' : e.congested ? '#d97706' : isInferred ? '#64748b' : '#3b82f6';
+    const dash = isDown ? '6 4' : isInferred ? '4 3' : '';
+    const strokeW = e.speed === '10G' ? 2.4 : isInferred ? 1.5 : 1.8;
+
+    let pathD = '';
+    let mx = 0;
+    let my = 0;
+    if (Math.abs(p1.y - p2.y) < 12) {
+      // 同列設備連線：相鄰時水平側邊連接，跨節點時採上方微弧線
+      const dist = Math.abs(p2.x - p1.x);
+      const adjacent = dist <= Math.max(p1.w, p2.w) + 40;
+      if (adjacent) {
+        const left = p1.x < p2.x ? p1 : p2;
+        const right = p1.x < p2.x ? p2 : p1;
+        const x1 = left.x + left.w / 2;
+        const x2 = right.x - right.w / 2;
+        pathD = `M ${x1} ${left.y} L ${x2} ${right.y}`;
+        mx = (x1 + x2) / 2;
+        my = left.y - 12;
+      } else {
+        const yTop = p1.y - p1.h / 2;
+        const archY = yTop - 22 - (idx % 3) * 8;
+        pathD = `M ${p1.x} ${yTop} Q ${(p1.x + p2.x) / 2} ${archY} ${p2.x} ${yTop}`;
+        mx = (p1.x + p2.x) / 2;
+        my = archY + 6;
+      }
+    } else {
+      const upper = p1.y < p2.y ? p1 : p2;
+      const lower = p1.y < p2.y ? p2 : p1;
+      const x1 = upper.x;
+      const y1 = upper.y + upper.h / 2;
+      const x2 = lower.x;
+      const y2 = lower.y - lower.h / 2;
+      const midY = y1 + (y2 - y1) * 0.5;
+      pathD = `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+      mx = x1 + (x2 - x1) * 0.5;
+      my = midY;
+    }
+
+    edgesHtml += `<path d="${pathD}" fill="none" stroke="${color}" stroke-width="${strokeW}" stroke-dasharray="${dash}" opacity="${isInferred ? '0.72' : '0.86'}"/>`;
+
+    if (e.congested || (e.speed === '10G' && !isInferred && e.utilization_pct > 0)) {
       const label = e.congested ? `${e.utilization_pct}% · 丟包${e.packet_loss_pct}%` : `${e.utilization_pct}%`;
-      const bw = e.congested ? 94 : 46;
+      const bw = e.congested ? 96 : 44;
       edgesHtml += `
-        <rect x="${mx - bw / 2}" y="${my - 9}" width="${bw}" height="16" rx="4" fill="${e.congested ? '#fef3c7' : '#ffffff'}" stroke="${e.congested ? '#f59e0b' : '#cbd5e1'}"/>
+        <rect x="${mx - bw / 2}" y="${my - 8}" width="${bw}" height="16" rx="4" fill="${e.congested ? '#fef3c7' : '#ffffff'}" stroke="${e.congested ? '#f59e0b' : '#cbd5e1'}"/>
         <text x="${mx}" y="${my + 3}" text-anchor="middle" font-size="9.5" font-family="monospace" font-weight="700" fill="${e.congested ? '#b45309' : '#475569'}">${label}</text>
+      `;
+    } else if (e.source_port && !isInferred) {
+      const pLbl = String(e.source_port).split(',')[0].trim();
+      const bw = Math.max(42, pLbl.length * 6 + 10);
+      edgesHtml += `
+        <rect x="${mx - bw / 2}" y="${my - 8}" width="${bw}" height="15" rx="3.5" fill="#ffffff" stroke="#cbd5e1"/>
+        <text x="${mx}" y="${my + 2.5}" text-anchor="middle" font-size="9" font-family="monospace" fill="#475569">${esc(pLbl)}</text>
       `;
     }
   });
@@ -901,6 +990,7 @@ function renderTopologyView() {
     let titleColor = '#0f172a';
     if (n.device_role === 'firewall') { fill = '#fffbeb'; stroke = '#d97706'; }
     else if (n.device_role === 'core_switch') { fill = '#eff6ff'; stroke = '#1d4ed8'; }
+    else if (n.device_role === 'access_switch') { fill = '#ffffff'; stroke = '#0f766e'; }
     else if (n.device_role === 'wireless_ap') { fill = '#f0f9ff'; stroke = '#0284c7'; }
     else if (n.device_role === 'server') { fill = '#f8fafc'; stroke = '#475569'; }
     if (isDown || isImpacted) { fill = '#fee2e2'; stroke = '#dc2626'; titleColor = '#991b1b'; }
@@ -912,31 +1002,33 @@ function renderTopologyView() {
     if (n.device_role === 'wireless_ap') {
       nodesHtml += `
         <g class="topo-node" data-dev="${esc(n.id)}">
-          <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="7" fill="${fill}" stroke="${isSel ? '#0f172a' : stroke}" stroke-width="${isSel ? 2.6 : 1.4}"/>
-          <circle cx="${x + 11}" cy="${y + 15}" r="3.5" fill="${dotColor}"/>
-          <text x="${p.x + 5}" y="${y + 18}" text-anchor="middle" font-size="9.5" font-family="monospace" font-weight="700" fill="${titleColor}">${esc(n.id)}</text>
-          <text x="${p.x}" y="${y + 35}" text-anchor="middle" font-size="9.5" fill="#0369a1">${n.connected_clients} 終端</text>
+          <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="8" fill="${fill}" stroke="${isSel ? '#0f172a' : stroke}" stroke-width="${isSel ? 2.6 : 1.5}"/>
+          <circle cx="${x + 12}" cy="${y + 16}" r="3.8" fill="${dotColor}"/>
+          <text x="${x + 22}" y="${y + 19}" font-size="10.2" font-family="monospace" font-weight="800" fill="${titleColor}">${esc(n.id.slice(0, 14))}</text>
+          <text x="${x + 11}" y="${y + 35}" font-size="9.2" font-family="monospace" fill="#334155">${esc(n.mgmt_ip || '—')}</text>
+          <text x="${x + 11}" y="${y + 49}" font-size="9" fill="#0369a1">${esc(n.parent_port ? `Port ${n.parent_port}` : (n.floor || 'Wi-Fi AP'))}</text>
         </g>
       `;
     } else if (n.device_role === 'server') {
-      const osShort = String(n.os_version || n.model).slice(0, 24);
+      const osShort = String(n.os_version || n.model || '').slice(0, 22);
       nodesHtml += `
         <g class="topo-node" data-dev="${esc(n.id)}">
-          <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="7" fill="${fill}" stroke="${isSel ? '#0f172a' : stroke}" stroke-width="${isSel ? 2.6 : 1.4}"/>
-          <circle cx="${x + 12}" cy="${y + 16}" r="4" fill="${dotColor}"/>
-          <text x="${x + 22}" y="${y + 20}" font-size="10.5" font-family="monospace" font-weight="700" fill="${titleColor}">${esc(n.id)}</text>
-          <text x="${x + 12}" y="${y + 38}" font-size="9.5" fill="#475569">${esc(osShort)}</text>
+          <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="8" fill="${fill}" stroke="${isSel ? '#0f172a' : stroke}" stroke-width="${isSel ? 2.6 : 1.5}"/>
+          <circle cx="${x + 12}" cy="${y + 17}" r="4" fill="${dotColor}"/>
+          <text x="${x + 22}" y="${y + 21}" font-size="10.5" font-family="monospace" font-weight="700" fill="${titleColor}">${esc(n.id.slice(0, 18))}</text>
+          <text x="${x + 12}" y="${y + 37}" font-size="9.5" font-family="monospace" fill="#475569">${esc(n.mgmt_ip || '—')}</text>
+          <text x="${x + 12}" y="${y + 49}" font-size="9" fill="#64748b">${esc(osShort)}</text>
         </g>
       `;
     } else if (n.device_role === 'access_switch') {
       nodesHtml += `
         <g class="topo-node" data-dev="${esc(n.id)}">
           <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="9" fill="${fill}" stroke="${isSel ? '#0f172a' : stroke}" stroke-width="${isSel ? 3 : 1.8}"/>
-          <circle cx="${x + 13}" cy="${y + 18}" r="4.5" fill="${dotColor}"/>
-          <text x="${x + 23}" y="${y + 22}" font-size="11" font-family="monospace" font-weight="800" fill="${titleColor}">${esc(n.id)}</text>
+          <circle cx="${x + 13}" cy="${y + 18}" r="4.3" fill="${dotColor}"/>
+          <text x="${x + 23}" y="${y + 22}" font-size="11" font-family="monospace" font-weight="800" fill="${titleColor}">${esc(n.id.slice(0, 17))}</text>
           ${n.anomalies ? `<rect x="${x + p.w - 30}" y="${y + 7}" width="24" height="16" rx="4" fill="#fef3c7" stroke="#f59e0b"/><text x="${x + p.w - 18}" y="${y + 18}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#b45309">⚠${n.anomalies}</text>` : ''}
-          <text x="${x + 11}" y="${y + 42}" font-size="10" fill="#334155">${esc(n.floor)} · 人員 ${n.employees_count} · UP ${n.ports_up}</text>
-          <text x="${x + 11}" y="${y + 60}" font-size="9.5" font-family="monospace" fill="#64748b">CPU ${n.cpu_pct}% · PoE ${n.poe_watts}W</text>
+          <text x="${x + 11}" y="${y + 41}" font-size="9.8" font-family="monospace" fill="#334155">${esc(n.mgmt_ip || '—')} · ${esc(n.floor || '—')}</text>
+          <text x="${x + 11}" y="${y + 59}" font-size="9.5" font-family="monospace" fill="#64748b">UP ${n.ports_up}/${n.ports_total} · PoE ${n.poe_watts}W</text>
         </g>
       `;
     } else {
@@ -944,18 +1036,17 @@ function renderTopologyView() {
         <g class="topo-node" data-dev="${esc(n.id)}">
           <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="9" fill="${fill}" stroke="${isSel ? '#0f172a' : stroke}" stroke-width="${isSel ? 3 : 1.8}"/>
           <circle cx="${x + 14}" cy="${y + 19}" r="4.5" fill="${dotColor}"/>
-          <text x="${x + 26}" y="${y + 23}" font-size="12" font-family="monospace" font-weight="800" fill="${titleColor}">${esc(n.id)}</text>
-          <text x="${x + 14}" y="${y + 41}" font-size="10.5" fill="#334155">${esc(n.mgmt_ip)} · ${esc(n.idf_room)}</text>
-          <text x="${x + 14}" y="${y + 56}" font-size="10" font-family="monospace" fill="#64748b">${esc(String(n.model).slice(0, 32))}</text>
+          <text x="${x + 26}" y="${y + 23}" font-size="11.5" font-family="monospace" font-weight="800" fill="${titleColor}">${esc(n.id.slice(0, 20))}</text>
+          <text x="${x + 14}" y="${y + 41}" font-size="10" font-family="monospace" fill="#334155">${esc(n.mgmt_ip)} · ${esc(n.idf_room || n.floor || '—')}</text>
+          <text x="${x + 14}" y="${y + 56}" font-size="9.5" font-family="monospace" fill="#64748b">${esc(String(n.model || '').slice(0, 26))}</text>
         </g>
       `;
     }
   });
 
+  const headersHtml = tierHeaders.map(h => `<text x="18" y="${h.y}" fill="${h.color}" font-size="11.5" font-weight="700">${esc(h.label)}</text>`).join('');
   svg.innerHTML = `
-    <text x="26" y="28" fill="#64748b" font-size="11.5" font-weight="700">基礎服務與監控主機</text>
-    <text x="16" y="304" fill="#64748b" font-size="11.5" font-weight="700">接入層交換器（Access Switches · 10G LACP 上行）</text>
-    <text x="16" y="468" fill="#0369a1" font-size="11" font-weight="700">無線基地台（Wireless AP · PoE+ 供電）</text>
+    ${headersHtml}
     ${edgesHtml}
     ${nodesHtml}
   `;
@@ -1692,19 +1783,48 @@ function initEvents() {
 
   const addDevModal = document.getElementById('addDeviceModal');
   const openAddDev = (presetRole = null) => {
+    const dl = document.getElementById('parentDeviceDatalist');
+    if (dl) {
+      const sws = (state.devices || []).filter(d => ['firewall', 'core_switch', 'access_switch'].includes(d.device_role));
+      dl.innerHTML = sws.map(d => `<option value="${esc(d.switch_id)}">${esc(d.switch_id)} (${esc(d.mgmt_ip || '')}${d.floor ? ' · ' + esc(d.floor) : ''})</option>`).join('');
+    }
+    ['newDevId', 'newDevIp', 'newDevModel', 'newDevFloor', 'newDevIdf', 'newDevParent', 'newDevParentPort', 'newDevApVlan', 'newDevSn', 'newDevPurchase', 'newDevMaintExp', 'newDevSnmpComm'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
+    document.getElementById('newDevSnmpVer').value = 'auto';
     if (presetRole === 'wireless_ap') {
       document.getElementById('newDevRole').value = 'wireless_ap';
       document.getElementById('newDevVendor').value = 'wireless_ap';
       document.getElementById('newDevPorts').value = '1';
-      if (!document.getElementById('newDevModel').value) document.getElementById('newDevModel').value = 'Enterprise Wi-Fi AP';
+      document.getElementById('newDevModel').value = 'Enterprise Wi-Fi AP';
+    } else {
+      document.getElementById('newDevRole').value = 'access_switch';
+      document.getElementById('newDevVendor').value = 'aruba_aoscx';
+      document.getElementById('newDevPorts').value = '48';
     }
     addDevModal.classList.add('show');
+    const firstInput = document.getElementById('newDevId');
+    if (firstInput) firstInput.focus();
   };
-  document.getElementById('btnOpenAddDeviceTopo').onclick = () => openAddDev();
-  document.getElementById('btnOpenAddDeviceAsset').onclick = () => openAddDev();
-  document.getElementById('btnOpenAddAp').onclick = () => openAddDev('wireless_ap');
-  document.getElementById('btnCloseAddDevModal').onclick = () => addDevModal.classList.remove('show');
-  document.getElementById('btnCancelAddDev').onclick = () => addDevModal.classList.remove('show');
+  const syncApsFromSwitches = async () => {
+    try {
+      showToast('正在從交換器埠位同步無線 AP 與 LLDP 連線...');
+      const res = await api('/api/aps/sync-from-switches', { method: 'POST' });
+      showToast(res.message || `已同步 ${res.synced_aps || 0} 顆無線 AP`);
+      await loadAllData();
+    } catch (err) { showToast(`同步 AP 失敗：${err.message}`); }
+  };
+
+  const bindClick = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
+  bindClick('btnOpenAddDeviceTopo', () => openAddDev());
+  bindClick('btnOpenAddDeviceAsset', () => openAddDev());
+  bindClick('btnCloseAddDevModal', () => addDevModal.classList.remove('show'));
+  bindClick('btnCancelAddDev', () => addDevModal.classList.remove('show'));
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('[data-open-add-ap]')) { e.preventDefault(); openAddDev('wireless_ap'); }
+    else if (e.target.closest('[data-sync-aps]')) { e.preventDefault(); syncApsFromSwitches(); }
+  });
   document.getElementById('btnConfirmAddDev').onclick = async () => {
     const sid = document.getElementById('newDevId').value.trim();
     const ip = document.getElementById('newDevIp').value.trim();
@@ -1733,7 +1853,7 @@ function initEvents() {
         }),
       });
       addDevModal.classList.remove('show');
-      showToast(`已新增納管設備 ${sid} (${ip})，可按右上角「全網探索掃描」更新即時狀態`);
+      showToast(`已新增納管設備 ${sid} (${ip})，拓撲已自動連線並排版`);
       await loadAllData();
     } catch (err) { showToast(`新增設備失敗：${err.message}`); }
   };
@@ -1900,7 +2020,6 @@ function renderApArchitectureSvg(apsData, visibleAps) {
   const svg = document.getElementById('apArchSvg');
   const cores = apsData.cores || [];
   const allSwitches = apsData.switches || [];
-  // 只顯示有連接 AP 的交換器，若沒有任何 AP 則顯示所有交換器
   const connectedSwIds = new Set(visibleAps.map(a => a.parent_switch_id).filter(Boolean));
   const switches = connectedSwIds.size
     ? allSwitches.filter(s => connectedSwIds.has(s.switch_id))
@@ -1923,83 +2042,105 @@ function renderApArchitectureSvg(apsData, visibleAps) {
   });
   const swList = [...switches, ...extraSw];
 
-  const apCount = visibleAps.length;
-  const cols = Math.max(4, Math.min(8, apCount || 4));
-  const rowsNeeded = Math.max(1, Math.ceil(apCount / cols));
-  const svgW = Math.max(1180, cols * 165);
-  const svgH = 290 + rowsNeeded * 122;
-  svg.setAttribute('viewBox', `0 0 ${svgW} ${svgH}`);
-
   if (!cores.length && !swList.length && !visibleAps.length) {
-    svg.innerHTML = `<text x="${svgW / 2}" y="180" text-anchor="middle" fill="#64748b" font-size="14">尚未納管無線 AP：可點選右上角「＋ 新增無線 AP」或於交換器掃描 LLDP 自動發現。</text>`;
+    svg.setAttribute('viewBox', '0 0 1180 260');
+    svg.innerHTML = `<text x="590" y="130" text-anchor="middle" fill="#64748b" font-size="14">尚未納管無線 AP：可點選右上角「🔄 從交換器同步 AP」或「＋ 新增無線 AP」。</text>`;
     return;
   }
 
+  // 動態零重疊分層排版（核心層 -> PoE+ 交換器層 -> 無線 AP 層）
+  const padX = 40;
+  const tiers = [
+    { key: 'core', label: `核心層（Core Switch · ${cores.length}）`, color: '#1d4ed8', items: cores, idKey: 'switch_id', w: 244, h: 60, maxCols: 4, gapX: 28, rowGapY: 20 },
+    { key: 'sw', label: `供電接入層（PoE+ Access Switches · ${swList.length}）`, color: '#0f766e', items: swList, idKey: 'switch_id', w: 204, h: 64, maxCols: 5, gapX: 22, rowGapY: 22 },
+    { key: 'ap', label: `無線基地台層（Wireless AP · ${visibleAps.length}）`, color: '#0369a1', items: visibleAps, idKey: 'ap_id', w: 154, h: 84, maxCols: 7, gapX: 18, rowGapY: 22 },
+  ].filter(t => t.items.length > 0);
+
+  let svgW = 1180;
+  tiers.forEach(t => {
+    const cols = Math.min(t.maxCols, t.items.length);
+    const wNeed = cols * t.w + Math.max(0, cols - 1) * t.gapX + padX * 2;
+    if (wNeed > svgW) svgW = wNeed;
+  });
+
   const pos = {};
-  // Layer 1: Core Switches
-  const coreSpan = cores.length <= 1 ? 0 : Math.min(svgW - 360, (cores.length - 1) * 320);
-  const coreStart = svgW / 2 - coreSpan / 2;
-  cores.forEach((c, i) => {
-    const cx = cores.length <= 1 ? svgW / 2 : coreStart + (coreSpan / (cores.length - 1)) * i;
-    pos[c.switch_id] = { x: cx, y: 58, w: 260, h: 58 };
+  const headers = [];
+  let curY = 24;
+  const tierGapY = 66;
+
+  tiers.forEach((t, tIdx) => {
+    const sorted = [...t.items].sort((a, b) => {
+      const paId = t.key === 'ap' ? a.parent_switch_id : a.parent_device_id;
+      const pbId = t.key === 'ap' ? b.parent_switch_id : b.parent_device_id;
+      const ax = paId && pos[paId] ? pos[paId].x : 99999;
+      const bx = pbId && pos[pbId] ? pos[pbId].x : 99999;
+      if (ax !== bx) return ax - bx;
+      return String(a[t.idKey]).localeCompare(String(b[t.idKey]));
+    });
+    headers.push({ y: curY + 12, label: t.label, color: t.color });
+    curY += 24;
+
+    const cols = Math.min(t.maxCols, sorted.length);
+    const rowsN = Math.ceil(sorted.length / cols);
+    for (let r = 0; r < rowsN; r++) {
+      const slice = sorted.slice(r * cols, (r + 1) * cols);
+      const rowW = slice.length * t.w + Math.max(0, slice.length - 1) * t.gapX;
+      const startX = (svgW - rowW) / 2;
+      const cy = curY + t.h / 2;
+      slice.forEach((item, ci) => {
+        const cx = Math.round(startX + t.w / 2 + ci * (t.w + t.gapX));
+        pos[item[t.idKey]] = { x: cx, y: Math.round(cy), w: t.w, h: t.h };
+      });
+      curY += t.h + (r < rowsN - 1 ? t.rowGapY : 0);
+    }
+    if (tIdx < tiers.length - 1) curY += tierGapY;
   });
 
-  // Layer 2: Access Switches (PoE+)
-  const swY = cores.length ? 182 : 76;
-  const swSpan = swList.length <= 1 ? 0 : Math.min(svgW - 240, (swList.length - 1) * 260);
-  const swStart = svgW / 2 - swSpan / 2;
-  swList.forEach((s, i) => {
-    const sx = swList.length <= 1 ? svgW / 2 : swStart + (swSpan / (swList.length - 1)) * i;
-    pos[s.switch_id] = { x: sx, y: swY, w: 210, h: 62 };
-  });
-
-  // Layer 3: Wireless APs (grouped nicely under switches or grid)
-  const apBaseY = swY + 135;
-  visibleAps.forEach((ap, i) => {
-    const row = Math.floor(i / cols);
-    const col = i % cols;
-    const rowItems = Math.min(cols, apCount - row * cols);
-    const rowSpan = rowItems <= 1 ? 0 : Math.min(svgW - 180, (rowItems - 1) * 165);
-    const rowStart = svgW / 2 - rowSpan / 2;
-    const ax = rowItems <= 1 ? svgW / 2 : rowStart + (rowSpan / (rowItems - 1)) * col;
-    const ay = apBaseY + row * 116;
-    pos[ap.ap_id] = { x: ax, y: ay, w: 148, h: 82 };
-  });
+  const svgH = Math.max(320, curY + 32);
+  svg.setAttribute('viewBox', `0 0 ${svgW} ${svgH}`);
 
   let edgesHtml = '';
-  // Core -> Access Switch links
+  const primaryCoreId = cores[0]?.switch_id || null;
+  const primarySwId = swList[0]?.switch_id || primaryCoreId;
+
+  // Core -> Access Switch links (含自動階層連線)
   swList.forEach(s => {
-    if (s.parent_device_id && pos[s.parent_device_id] && pos[s.switch_id]) {
-      const p1 = pos[s.parent_device_id];
-      const p2 = pos[s.switch_id];
-      edgesHtml += `<line x1="${p1.x}" y1="${p1.y + p1.h / 2}" x2="${p2.x}" y2="${p2.y - p2.h / 2}" stroke="#3b82f6" stroke-width="2.2" opacity="0.75"/>`;
+    const pId = (s.parent_device_id && pos[s.parent_device_id]) ? s.parent_device_id : (primaryCoreId && primaryCoreId !== s.switch_id ? primaryCoreId : null);
+    if (pId && pos[pId] && pos[s.switch_id]) {
+      const p1 = pos[pId], p2 = pos[s.switch_id];
+      const x1 = p1.x, y1 = p1.y + p1.h / 2, x2 = p2.x, y2 = p2.y - p2.h / 2;
+      const midY = y1 + (y2 - y1) * 0.5;
+      const inferred = s.parent_device_id !== pId;
+      edgesHtml += `<path d="M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}" fill="none" stroke="${inferred ? '#64748b' : '#3b82f6'}" stroke-width="${inferred ? 1.5 : 2.1}" stroke-dasharray="${inferred ? '4 3' : ''}" opacity="0.78"/>`;
     }
   });
 
   // Switch -> AP links (with Port + VLAN label)
   visibleAps.forEach(ap => {
-    const p1 = ap.parent_switch_id ? pos[ap.parent_switch_id] : null;
+    const targetParent = (ap.parent_switch_id && pos[ap.parent_switch_id]) ? ap.parent_switch_id : primarySwId;
+    const p1 = targetParent ? pos[targetParent] : null;
     const p2 = pos[ap.ap_id];
     if (!p1 || !p2) return;
     const isDown = ap.device_status !== 'up';
     const isBlink = ap.led_mode === 'blink';
-    const stroke = isDown ? '#dc2626' : isBlink ? '#f59e0b' : '#0284c7';
-    const dash = isDown ? '5 4' : '';
+    const inferred = ap.parent_switch_id !== targetParent;
+    const stroke = isDown ? '#dc2626' : isBlink ? '#f59e0b' : inferred ? '#64748b' : '#0284c7';
+    const dash = isDown ? '5 4' : inferred ? '4 3' : '';
     const x1 = p1.x, y1 = p1.y + p1.h / 2;
     const x2 = p2.x, y2 = p2.y - p2.h / 2;
-    const mx = x1 + (x2 - x1) * 0.56;
-    const my = y1 + (y2 - y1) * 0.56;
-    const lbl = `${ap.parent_port || 'Port?'}${ap.vlan ? ` · V${ap.vlan}` : ''}`;
-    const bw = Math.max(58, lbl.length * 6.4 + 10);
+    const midY = y1 + (y2 - y1) * 0.52;
+    const mx = x1 + (x2 - x1) * 0.5;
+    const my = midY;
+    const lbl = inferred ? '未指定埠' : `${ap.parent_port || 'Port?'}${ap.vlan ? ` · V${ap.vlan}` : ''}`;
+    const bw = Math.max(58, lbl.length * 6.2 + 10);
     edgesHtml += `
-      <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${stroke}" stroke-width="${isBlink ? 2.4 : 1.7}" stroke-dasharray="${dash}" opacity="0.88"/>
-      <rect x="${mx - bw / 2}" y="${my - 9}" width="${bw}" height="16" rx="4" fill="${isBlink ? '#fef3c7' : '#ffffff'}" stroke="${stroke}" stroke-width="1"/>
-      <text x="${mx}" y="${my + 3}" text-anchor="middle" font-size="9.5" font-family="monospace" font-weight="700" fill="${isDown ? '#b91c1c' : isBlink ? '#b45309' : '#0369a1'}">${esc(lbl)}</text>
+      <path d="M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}" fill="none" stroke="${stroke}" stroke-width="${isBlink ? 2.4 : 1.7}" stroke-dasharray="${dash}" opacity="0.88"/>
+      <rect x="${mx - bw / 2}" y="${my - 8}" width="${bw}" height="16" rx="4" fill="${isBlink ? '#fef3c7' : '#ffffff'}" stroke="${stroke}" stroke-width="1"/>
+      <text x="${mx}" y="${my + 3}" text-anchor="middle" font-size="9.2" font-family="monospace" font-weight="700" fill="${isDown ? '#b91c1c' : isBlink ? '#b45309' : inferred ? '#475569' : '#0369a1'}">${esc(lbl)}</text>
     `;
   });
 
   let nodesHtml = '';
-  // Core Switch nodes
   cores.forEach(c => {
     const p = pos[c.switch_id];
     if (!p) return;
@@ -2008,13 +2149,12 @@ function renderApArchitectureSvg(apsData, visibleAps) {
       <g class="topo-node" data-arch-sw="${esc(c.switch_id)}">
         <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="9" fill="#eff6ff" stroke="#1d4ed8" stroke-width="2"/>
         <circle cx="${x + 14}" cy="${y + 18}" r="4.5" fill="${c.device_status === 'down' ? '#dc2626' : '#16a34a'}"/>
-        <text x="${x + 26}" y="${y + 22}" font-size="12" font-family="monospace" font-weight="800" fill="#1e3a8a">${esc(c.switch_id)}</text>
-        <text x="${x + 14}" y="${y + 42}" font-size="10.5" font-family="monospace" fill="#475569">${esc(c.mgmt_ip)} · Core Switch</text>
+        <text x="${x + 26}" y="${y + 22}" font-size="11.5" font-family="monospace" font-weight="800" fill="#1e3a8a">${esc(c.switch_id.slice(0, 20))}</text>
+        <text x="${x + 14}" y="${y + 42}" font-size="10" font-family="monospace" fill="#475569">${esc(c.mgmt_ip)} · Core Switch</text>
       </g>
     `;
   });
 
-  // Access Switch nodes
   swList.forEach(s => {
     const p = pos[s.switch_id];
     if (!p) return;
@@ -2024,14 +2164,13 @@ function renderApArchitectureSvg(apsData, visibleAps) {
       <g class="topo-node" data-arch-sw="${esc(s.switch_id)}">
         <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="8" fill="${isDown ? '#fee2e2' : '#ffffff'}" stroke="${isDown ? '#dc2626' : '#0f766e'}" stroke-width="1.8"/>
         <circle cx="${x + 13}" cy="${y + 18}" r="4.2" fill="${isDown ? '#dc2626' : '#16a34a'}"/>
-        <text x="${x + 24}" y="${y + 22}" font-size="11.5" font-family="monospace" font-weight="800" fill="#0f172a">${esc(s.switch_id)}</text>
-        <text x="${x + 13}" y="${y + 40}" font-size="10" font-family="monospace" fill="#475569">${esc(s.mgmt_ip || '—')} · ${esc(s.floor || '')}</text>
-        <text x="${x + 13}" y="${y + 54}" font-size="9.5" fill="#0f766e">PoE+ 交換器 · 連接 ${visibleAps.filter(a => a.parent_switch_id === s.switch_id).length} 顆 AP</text>
+        <text x="${x + 24}" y="${y + 22}" font-size="11" font-family="monospace" font-weight="800" fill="#0f172a">${esc(s.switch_id.slice(0, 17))}</text>
+        <text x="${x + 13}" y="${y + 40}" font-size="9.8" font-family="monospace" fill="#475569">${esc(s.mgmt_ip || '—')} · ${esc(s.floor || '')}</text>
+        <text x="${x + 13}" y="${y + 55}" font-size="9.5" fill="#0f766e">PoE+ 交換器 · 連接 ${visibleAps.filter(a => a.parent_switch_id === s.switch_id).length} 顆 AP</text>
       </g>
     `;
   });
 
-  // Wireless AP nodes
   visibleAps.forEach(ap => {
     const p = pos[ap.ap_id];
     if (!p) return;
@@ -2047,18 +2186,17 @@ function renderApArchitectureSvg(apsData, visibleAps) {
       <g class="topo-node" data-arch-ap="${esc(ap.ap_id)}">
         <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="${isBlink ? 2.4 : 1.6}"/>
         <circle cx="${x + 13}" cy="${y + 16}" r="4.5" fill="${ledColor}" class="${isBlink ? 'ap-led-blink-pulse' : ''}"/>
-        <text x="${x + 23}" y="${y + 20}" font-size="11" font-family="monospace" font-weight="800" fill="${isDown ? '#991b1b' : '#0f172a'}">${esc(ap.ap_id.slice(0, 15))}</text>
-        <text x="${x + 10}" y="${y + 37}" font-size="9.8" font-family="monospace" fill="#334155">${esc(ap.mgmt_ip || '—')}</text>
-        <text x="${x + 10}" y="${y + 52}" font-size="9.5" font-family="monospace" fill="#0369a1">VLAN ${ap.vlan ?? '—'} · ${ap.poe_watts ? ap.poe_watts + 'W' : esc(ap.speed_mbps)}</text>
-        <text x="${x + 10}" y="${y + 70}" font-size="9.5" font-weight="700" fill="${isBlink ? '#b45309' : isOff ? '#475569' : '#15803d'}">${ledBadge}${ap.connected_clients ? ` · ${ap.connected_clients}終端` : ''}</text>
+        <text x="${x + 23}" y="${y + 20}" font-size="10.8" font-family="monospace" font-weight="800" fill="${isDown ? '#991b1b' : '#0f172a'}">${esc(ap.ap_id.slice(0, 15))}</text>
+        <text x="${x + 10}" y="${y + 37}" font-size="9.6" font-family="monospace" fill="#334155">${esc(ap.mgmt_ip || '—')}</text>
+        <text x="${x + 10}" y="${y + 52}" font-size="9.4" font-family="monospace" fill="#0369a1">VLAN ${ap.vlan ?? '—'} · ${ap.poe_watts ? ap.poe_watts + 'W' : esc(ap.speed_mbps)}</text>
+        <text x="${x + 10}" y="${y + 70}" font-size="9.4" font-weight="700" fill="${isBlink ? '#b45309' : isOff ? '#475569' : '#15803d'}">${ledBadge}${ap.connected_clients ? ` · ${ap.connected_clients}終端` : ''}</text>
       </g>
     `;
   });
 
+  const headersHtml = headers.map(h => `<text x="18" y="${h.y}" fill="${h.color}" font-size="11.5" font-weight="700">${esc(h.label)}</text>`).join('');
   svg.innerHTML = `
-    <text x="18" y="24" fill="#64748b" font-size="11.5" font-weight="700">核心層（Core Switch）</text>
-    <text x="18" y="${swY - 40}" fill="#0f766e" font-size="11.5" font-weight="700">供電接入層（PoE+ Access Switches）</text>
-    <text x="18" y="${apBaseY - 48}" fill="#0369a1" font-size="11.5" font-weight="700">無線基地台層（Wireless AP · 含 LED 定位狀態）</text>
+    ${headersHtml}
     ${edgesHtml}
     ${nodesHtml}
   `;
@@ -2124,7 +2262,14 @@ function renderApsView() {
 
   const wrap = document.getElementById('apsTableWrap');
   if (!rows.length) {
-    wrap.innerHTML = `<div style="padding:24px;text-align:center;color:var(--text-muted);">目前尚無符合條件的無線 AP。請點擊「＋ 新增無線 AP」手動加入，或在接有 AP 的交換器上執行「全網探索掃描」透過 LLDP 自動發現。</div>`;
+    wrap.innerHTML = `
+      <div style="padding:26px;text-align:center;color:var(--text-muted);display:flex;flex-direction:column;align-items:center;gap:10px;">
+        <div>目前尚無符合條件的無線 AP。若交換器面板已看到 AP 連線，可按「從交換器同步 AP」立即匯入，或手動新增。</div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-sm" data-sync-aps>🔄 從交換器同步 AP</button>
+          <button class="btn btn-sm btn-primary" data-open-add-ap>＋ 新增無線 AP</button>
+        </div>
+      </div>`;
     return;
   }
 

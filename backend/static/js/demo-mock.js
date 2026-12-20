@@ -525,19 +525,48 @@
     }
 
     if (cleanPath === '/api/topology') {
+      const devIds = new Set(store.devices.map(d => d.switch_id));
       const nodes = store.devices.map(d => {
         const ps = store.bindings.filter(b => b.switch_id === d.switch_id);
         const ss = store.seats.filter(s => s.switch_id === d.switch_id);
-        return { ...d, id: d.switch_id, ports_up: ps.filter(p => p.port_status === 'up').length, ports_total: ps.length, anomalies: ps.filter(p => p.anomaly_flag).length, seats_count: ss.length, employees_count: ss.filter(s => s.emp_id).length, poe_watts: Number(ps.reduce((a, b) => a + (b.poe_watts || 0), 0).toFixed(1)) };
+        const validParent = (d.parent_device_id && devIds.has(d.parent_device_id) && d.parent_device_id !== d.switch_id) ? d.parent_device_id : null;
+        return { ...d, id: d.switch_id, parent_device_id: validParent, effective_parent_id: validParent, ports_up: ps.filter(p => p.port_status === 'up').length, ports_total: ps.length, anomalies: ps.filter(p => p.anomaly_flag).length, seats_count: ss.length, employees_count: ss.filter(s => s.emp_id).length, poe_watts: Number(ps.reduce((a, b) => a + (b.poe_watts || 0), 0).toFixed(1)) };
       });
       const edges = [];
-      store.devices.forEach(d => {
+      const parentMap = {};
+      nodes.forEach(d => {
         if (!d.parent_device_id) return;
         const pps = String(d.parent_port || '').split(',').map(x => x.trim());
         const matched = store.bindings.filter(b => b.switch_id === d.parent_device_id && pps.includes(b.switch_port));
         const maxUtil = Math.max(0, ...matched.map(m => m.utilization_pct || 0));
         const maxLoss = Math.max(0, ...matched.map(m => m.packet_loss_pct || 0));
-        edges.push({ source: d.parent_device_id, target: d.switch_id, source_port: d.parent_port, target_port: d.uplink_port, speed: matched[0]?.speed_mbps || d.port_speed_spec, status: d.device_status === 'down' ? 'down' : 'up', utilization_pct: maxUtil, packet_loss_pct: maxLoss, congested: maxUtil >= store.settings.traffic_warn_pct || maxLoss >= store.settings.packet_loss_warn_pct });
+        parentMap[d.id] = d.parent_device_id;
+        edges.push({ source: d.parent_device_id, target: d.id, source_port: d.parent_port, target_port: d.uplink_port, speed: matched[0]?.speed_mbps || d.port_speed_spec, status: d.device_status === 'down' ? 'down' : 'up', utilization_pct: maxUtil, packet_loss_pct: maxLoss, congested: maxUtil >= store.settings.traffic_warn_pct || maxLoss >= store.settings.packet_loss_warn_pct, inferred: false });
+      });
+      const fws = nodes.filter(n => n.device_role === 'firewall');
+      const cores = nodes.filter(n => n.device_role === 'core_switch');
+      const accs = nodes.filter(n => n.device_role === 'access_switch');
+      const pFw = fws[0]?.id || null, pCore = cores[0]?.id || null, pAcc = accs[0]?.id || null;
+      const rootId = pFw || pCore || pAcc || nodes[0]?.id || null;
+      const wouldCycle = (ch, par) => {
+        let cur = par; const seen = new Set([ch]);
+        while (cur) { if (seen.has(cur)) return true; seen.add(cur); cur = parentMap[cur]; }
+        return false;
+      };
+      nodes.forEach(n => {
+        if (n.id === rootId || parentMap[n.id]) return;
+        let cand = null;
+        if (n.device_role === 'firewall') cand = pFw;
+        else if (n.device_role === 'core_switch') cand = pFw || (pCore !== n.id ? pCore : null);
+        else if (n.device_role === 'access_switch') cand = pCore || pFw || (pAcc !== n.id ? pAcc : null);
+        else if (n.device_role === 'wireless_ap') cand = (accs.find(a => n.floor && a.floor === n.floor)?.id) || pAcc || pCore || pFw;
+        else if (n.device_role === 'server') cand = ([...cores, ...accs].find(s => n.floor && s.floor === n.floor)?.id) || pCore || pAcc || pFw;
+        else cand = rootId;
+        if (cand && cand !== n.id && !wouldCycle(n.id, cand)) {
+          parentMap[n.id] = cand;
+          n.effective_parent_id = cand;
+          edges.push({ source: cand, target: n.id, source_port: null, target_port: null, speed: 'Auto', status: n.device_status === 'down' ? 'down' : 'up', utilization_pct: 0, packet_loss_pct: 0, congested: false, inferred: true });
+        }
       });
       const rca_by_device = {};
       store.devices.forEach(d => { rca_by_device[d.switch_id] = computeRca(d.switch_id); });
@@ -813,6 +842,11 @@
         cores,
         switches,
       };
+    }
+
+    if (cleanPath === '/api/aps/sync-from-switches' && method === 'POST') {
+      const cnt = store.devices.filter(d => d.device_role === 'wireless_ap').length;
+      return { status: 'ok', synced_aps: cnt, linked_switches: 0, message: `[靜態展示] 已同步 ${cnt} 顆交換器連接之無線 AP` };
     }
 
     const apLedMatch = cleanPath.match(/^\/api\/aps\/([^/]+)\/led$/);
