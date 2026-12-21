@@ -6,7 +6,7 @@
   <title>NetSeat Map — 企業網路座位與 L2/L3 實體拓撲系統</title>
   <meta name="description" content="將實體座位空間平面圖與底層 L2/L3 網路拓撲雙向綁定的互動式網管維運系統。" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='8' fill='%232563eb'/%3E%3Ctext x='18' y='24' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='800' font-size='16'%3ENS%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="css/app.css?v=20261220" />
+  <link rel="stylesheet" href="css/app.css?v=20261221" />
 </head>
 <body>
   <header class="topbar">
@@ -526,9 +526,74 @@
     </div>
   </div>
 
+  <!-- 單台無線 AP 獨立 SSH 登入與 LED / CLI 指令控制台 Modal -->
+  <div id="apLoginModal" class="modal-backdrop">
+    <div class="modal-card" style="max-width:640px;">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title" id="apLoginTitle">獨立登入單台 AP — LED 控制與 CLI 指令</h3>
+          <div id="apLoginSubtitle" style="font-size:11.5px;color:var(--text-muted);">透過 SSH 直接連線至單台 AP 下達指令（請確認 AP 已啟用 Terminal access / SSH）</div>
+        </div>
+        <button id="btnCloseApLoginModal" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <input id="apSshTargetId" type="hidden" />
+        <div style="display:grid;grid-template-columns:2fr 1fr;gap:8px;">
+          <div class="form-row"><label>單台 AP 管理 IP（可修改並同步儲存）</label><input id="apSshHost" type="text" placeholder="例如: 10.0.60.11" /></div>
+          <div class="form-row"><label>SSH Port</label><input id="apSshPort" type="number" value="22" min="1" max="65535" /></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="form-row"><label>AP SSH 帳號（留空用 .env 預設）</label><input id="apSshUser" type="text" autocomplete="username" placeholder="例如: admin" /></div>
+          <div class="form-row"><label>AP SSH 密碼（留空用 .env 預設）</label><input id="apSshPass" type="password" autocomplete="current-password" placeholder="輸入此台 AP 密碼" /></div>
+        </div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);cursor:pointer;">
+          <input id="apSshRememberSession" type="checkbox" checked />
+          本次瀏覽器分頁暫存此帳密（方便連續點擊多台 AP 燈號，關閉分頁即自動清除，不寫入資料庫）
+        </label>
+
+        <div style="border-top:1px solid var(--border);padding-top:10px;">
+          <div style="font-size:12px;font-weight:700;margin-bottom:6px;">一鍵單台 LED 燈號指令（直接 SSH 登入此台 AP 執行）</div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <button id="btnApModalBlink" class="btn btn-sm btn-led-blink">💡 閃爍定位 (ap-leds blink)</button>
+            <button id="btnApModalNormal" class="btn btn-sm btn-led-normal">🔆 恢復亮燈 (ap-leds normal)</button>
+            <button id="btnApModalOff" class="btn btn-sm btn-led-off">🌙 關閉 LED (led-off)</button>
+          </div>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:5px;">
+            提示：單台成員 AP 支援 <code>ap-leds blink</code> / <code>ap-leds normal</code> 獨立閃爍尋機；<code>led-off</code> 屬設定模式指令，若為叢集環境需連至 Virtual Controller IP 執行。
+          </div>
+        </div>
+
+        <div style="border-top:1px solid var(--border);padding-top:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
+            <span style="font-size:12px;font-weight:700;">自訂單台 AP CLI 指令（每行一列）</span>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm" data-ap-preset-cmd="ap-leds blink">ap-leds blink</button>
+              <button type="button" class="btn btn-sm" data-ap-preset-cmd="ap-leds normal">ap-leds normal</button>
+              <button type="button" class="btn btn-sm" data-ap-preset-cmd="show summary">show summary</button>
+              <button type="button" class="btn btn-sm" data-ap-preset-cmd="show clients">show clients</button>
+            </div>
+          </div>
+          <textarea id="apSshCustomCmds" rows="3" class="mono" style="width:100%;padding:8px;border:1px solid var(--border-strong);border-radius:6px;font-size:12px;" placeholder="例如:&#10;ap-leds blink&#10;show summary"></textarea>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+            <button id="btnCancelApLoginModal" class="btn btn-sm">關閉</button>
+            <button id="btnApModalExec" class="btn btn-sm btn-primary">▶ 獨立登入並執行自訂指令</button>
+          </div>
+        </div>
+
+        <div style="background:#0f172a;color:#e2e8f0;border-radius:8px;padding:10px 12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <span id="apSshStatusBadge" style="font-size:11.5px;font-weight:700;color:#38bdf8;">SSH 終端即時回傳</span>
+            <span id="apSshExecState" style="font-size:11px;color:#94a3b8;">待命</span>
+          </div>
+          <pre id="apSshTerminalOut" class="mono" style="margin:0;max-height:190px;overflow-y:auto;white-space:pre-wrap;font-size:11.5px;color:#bef264;">請選擇上方 LED 按鈕或輸入指令後點擊執行...</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
 
-  <script src="js/demo-mock.js?v=20261220"></script>
-  <script src="js/app.js?v=20261220"></script>
+  <script src="js/demo-mock.js?v=20261221"></script>
+  <script src="js/app.js?v=20261221"></script>
 </body>
 </html>

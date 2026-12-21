@@ -152,6 +152,20 @@ class DeviceCreateRequest(BaseModel):
 class ApLedControlRequest(BaseModel):
     mode: str = Field(..., description="normal | blink | off")
     operator: str = Field(default="it-admin")
+    host: Optional[str] = Field(default=None, description="可覆寫單台 AP 管理 IP（若未填則採用資料庫 IP）")
+    port: int = Field(default=22, ge=1, le=65535)
+    username: Optional[str] = Field(default=None, description="獨立登入單台 AP 之 SSH 帳號（留空則使用 .env 預設）")
+    password: Optional[str] = Field(default=None, description="獨立登入單台 AP 之 SSH 密碼（留空則使用 .env 預設）")
+
+
+class ApSshExecRequest(BaseModel):
+    commands: list[str] = Field(..., min_length=1, description="欲直接登入單台 AP 執行的 CLI 指令清單")
+    operator: str = Field(default="it-admin")
+    host: Optional[str] = None
+    port: int = Field(default=22, ge=1, le=65535)
+    username: Optional[str] = None
+    password: Optional[str] = None
+
 
 
 
