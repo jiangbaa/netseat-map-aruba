@@ -338,25 +338,50 @@ body {
   gap: 4px; background: #0f172a; padding: 8px; border-radius: 6px; border: 1px solid #334155;
 }
 .port-cell {
-  width: 30px; height: 34px; border-radius: 4px; border: 1px solid #475569;
+  width: 35px; height: 44px; border-radius: 5px; border: 1.5px solid #475569;
   background: #1e293b; color: #cbd5e1;
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  cursor: pointer; font-family: var(--mono); font-size: 10px; transition: transform .1s;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  cursor: pointer; font-family: var(--mono); font-size: 10px; line-height: 1.05; transition: transform .1s, opacity .12s;
+  padding: 2px 1px;
 }
 .port-cell:hover { transform: scale(1.08); border-color: #38bdf8; z-index: 5; }
-.port-cell.active-port { border: 2px solid #fff; box-shadow: 0 0 0 2px #38bdf8; }
+.port-cell.active-port { border: 2px solid #fff !important; box-shadow: 0 0 0 2px #38bdf8; z-index: 6; }
+.port-cell.vlan-dim { opacity: 0.22; filter: grayscale(0.45); }
+.port-cell.vlan-focus { box-shadow: 0 0 0 2px #ffffff, 0 0 8px rgba(255, 255, 255, 0.55); transform: scale(1.05); z-index: 4; }
+.port-tag { font-size: 8px; font-weight: 700; letter-spacing: -0.2px; opacity: 0.95; }
 .port-cell.p-up { background: #14532d; border-color: #22c55e; color: #dcfce7; }
 .port-cell.p-uplink-up { background: #0c4a6e; border-color: #38bdf8; color: #e0f2fe; }
-.port-cell.p-ap-up { background: #164e63; border-color: #22d3ee; color: #cffafe; }
+.port-cell.p-trunk-up { background: #4c1d95; border-color: #a78bfa; color: #ede9fe; }
+.port-cell.p-hub-up { background: #9a3412; border-color: #fb923c; color: #ffedd5; }
+.port-cell.p-ap-up { background: #115e59; border-color: #2dd4bf; color: #ccfbf1; }
+.port-cell.p-server-up { background: #1e3a5f; border-color: #93c5fd; color: #dbeafe; }
 .port-cell.p-anomaly { background: #78350f; border-color: #f59e0b; color: #fef3c7; }
 .port-cell.p-down-patched { background: #7f1d1d; border-color: #ef4444; color: #fee2e2; }
 .port-cell.p-blocked { background: #450a0a; border-color: #dc2626; color: #fca5a5; }
-.port-led { width: 6px; height: 6px; border-radius: 50%; margin-bottom: 2px; background: #475569; }
+.port-led { width: 6px; height: 6px; border-radius: 50%; margin-bottom: 1px; background: #475569; }
 .p-up .port-led { background: #4ade80; }
 .p-uplink-up .port-led { background: #38bdf8; }
-.p-ap-up .port-led { background: #22d3ee; }
+.p-trunk-up .port-led { background: #c4b5fd; }
+.p-hub-up .port-led { background: #fb923c; }
+.p-ap-up .port-led { background: #2dd4bf; }
+.p-server-up .port-led { background: #93c5fd; }
 .p-anomaly .port-led { background: #fbbf24; }
 .p-down-patched .port-led, .p-blocked .port-led { background: #f87171; }
+
+.vlan-filter-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding: 8px 14px; background: var(--surface-alt); border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+}
+.vlan-pill {
+  display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px;
+  border-radius: 999px; border: 1.5px solid var(--border-strong); background: #fff;
+  color: var(--text); font-size: 11.5px; font-weight: 700; cursor: pointer;
+  transition: transform .1s, box-shadow .12s;
+}
+.vlan-pill:hover { transform: translateY(-1px); }
+.vlan-pill.active { box-shadow: 0 0 0 2px #0f172a; }
+.vlan-swatch { width: 9px; height: 9px; border-radius: 3px; display: inline-block; flex-shrink: 0; }
 
 .racks-grid {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; margin-top: 14px;

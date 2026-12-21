@@ -6,7 +6,7 @@
   <title>NetSeat Map — 企業網路座位與 L2/L3 實體拓撲系統</title>
   <meta name="description" content="將實體座位空間平面圖與底層 L2/L3 網路拓撲雙向綁定的互動式網管維運系統。" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='8' fill='%232563eb'/%3E%3Ctext x='18' y='24' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='800' font-size='16'%3ENS%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="css/app.css?v=20261221" />
+  <link rel="stylesheet" href="css/app.css?v=20261221b" />
 </head>
 <body>
   <header class="topbar">
@@ -125,14 +125,18 @@
               <h2 class="card-title">L2 / L3 網路實體拓撲圖</h2>
               <div style="font-size:11.5px;color:var(--text-muted);">邊界防火牆 → 核心交換器 → 樓層接入交換器 → 無線基地台、伺服器與終端座位</div>
             </div>
-            <div style="display:flex;gap:10px;font-size:11.5px;color:var(--text-muted);align-items:center;">
-              <span><span class="dot dot-ok"></span> 正常</span>
-              <span><span class="dot dot-warn"></span> 高負載/降級</span>
-              <span><span class="dot dot-err"></span> 斷線/RCA 受影響</span>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;font-size:11.5px;color:var(--text-muted);align-items:center;">
+              <span><span class="dot" style="background:#2563eb;"></span> Uplink</span>
+              <span><span class="dot" style="background:#7c3aed;"></span> Trunk</span>
+              <span><span class="dot" style="background:#0d9488;"></span> AP</span>
+              <span><span class="dot dot-warn"></span> 高負載</span>
+              <span><span class="dot dot-err"></span> 斷線/RCA</span>
+              <button id="btnSyncLldpTopo" class="btn btn-sm">🔗 同步 LLDP 鄰居</button>
               <button id="btnOpenAddDeviceTopo" class="btn btn-sm btn-primary">＋ 新增設備</button>
               <button id="btnRefreshTopo" class="btn btn-sm">⟳ 更新拓撲</button>
             </div>
           </div>
+          <div id="topoFilterBar" class="vlan-filter-bar"></div>
           <div class="topo-canvas-wrap">
             <svg id="topologySvg" class="topo-svg" viewBox="0 0 1180 640"></svg>
           </div>
@@ -152,13 +156,17 @@
     <section id="view-chassis" class="view-pane">
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">交換器實體埠面板（點擊埠位瞬間定位對應座位）</h2>
-          <div style="display:flex;gap:10px;font-size:11.5px;color:var(--text-muted);">
-            <span><span class="dot dot-ok"></span> 存取埠 UP</span>
-            <span><span class="dot dot-info"></span> 高速上行/伺服器</span>
-            <span><span class="dot" style="background:#22d3ee;"></span> 無線 AP PoE+</span>
-            <span><span class="dot dot-warn"></span> 非法 MAC</span>
-            <span><span class="dot dot-err"></span> 斷線/已停用</span>
+          <div>
+            <h2 class="card-title">交換器實體埠面板（依 VLAN 與角色自動分色，點擊埠位定位座位）</h2>
+            <div style="font-size:11.5px;color:var(--text-muted);">不同 VLAN 以專屬色彩區分跨交換器對照；Uplink、Trunk、AP 與疑似下接 Hub（單埠多 MAC）採獨立顯眼標示</div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:11.5px;color:var(--text-muted);">
+            <span><span class="dot" style="background:#38bdf8;"></span> ⬆ Uplink</span>
+            <span><span class="dot" style="background:#a78bfa;"></span> ⇄ Trunk</span>
+            <span><span class="dot" style="background:#fb923c;"></span> ⑂ 疑似接 Hub (多MAC)</span>
+            <span><span class="dot" style="background:#2dd4bf;"></span> 📶 無線 AP</span>
+            <span><span class="dot dot-warn"></span> ⚠ 非法 MAC</span>
+            <span><span class="dot dot-err"></span> 斷線/停用</span>
           </div>
         </div>
         <div id="chassisContainer" style="padding:14px;display:flex;flex-direction:column;gap:12px;"></div>
@@ -593,7 +601,7 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/demo-mock.js?v=20261221"></script>
-  <script src="js/app.js?v=20261221"></script>
+  <script src="js/demo-mock.js?v=20261221b"></script>
+  <script src="js/app.js?v=20261221b"></script>
 </body>
 </html>

@@ -148,8 +148,13 @@
         { seat_id: `${ad.tag}-M01`, floor: ad.floor, zone: `${ad.floor} 會議室`, seat_type: 'meeting', pos_x: 82.5, pos_y: 23.5, jack_id: `${ad.tag}-JM01`, expected_mac: `02:00:5e:99:0${aIdx + 1}:43`, emp_id: null, emp_name: null, dept: null, title: null, ext_number: null, ad_account: null, idf_room: ad.idf, rack_name: 'Rack-01', patch_panel_pos: 'PP2-P19', switch_id: ad.sw, switch_port: '1/1/43' },
         { seat_id: `${ad.tag}-P01`, floor: ad.floor, zone: `${ad.floor} 公共事務區`, seat_type: 'printer', pos_x: 82.5, pos_y: 50.0, jack_id: `${ad.tag}-JP01`, expected_mac: `02:00:5e:88:0${aIdx + 1}:44`, emp_id: null, emp_name: null, dept: null, title: null, ext_number: null, ad_account: null, idf_room: ad.idf, rack_name: 'Rack-01', patch_panel_pos: 'PP2-P20', switch_id: ad.sw, switch_port: '1/1/44' }
       );
-      setPort(ad.sw, '1/1/43', { port_description: `${ad.tag}-JM01 / 會議室話機`, mac_address: `02:00:5e:99:0${aIdx + 1}:43`, mac_vendor: 'IP Phone', ip_address: `10.0.20.${51 + aIdx}`, dhcp_hostname: `CONF-${ad.tag}`, vlan: 20, port_status: 'up', speed_mbps: '1000M', rx_mbps: 8.4, tx_mbps: 7.2, utilization_pct: 1.6, lldp_device_type: 'IP Phone', lldp_neighbor: `Conference-Phone (${ad.floor})`, poe_status: 'delivering', poe_watts: 11.2 });
-      setPort(ad.sw, '1/1/44', { port_description: `${ad.tag}-JP01 / 事務機專線`, mac_address: `02:00:5e:88:0${aIdx + 1}:44`, mac_vendor: 'Printer', ip_address: `10.0.40.${21 + aIdx}`, dhcp_hostname: `PRN-${ad.tag}`, vlan: 40, port_status: 'up', speed_mbps: '1000M', rx_mbps: 2.4, tx_mbps: 0.9, utilization_pct: 0.3, lldp_device_type: 'Printer', lldp_neighbor: `Network-Printer (${ad.floor})` });
+      setPort(ad.sw, '1/1/43', { port_description: `${ad.tag}-JM01 / 會議室話機`, mac_address: `02:00:5e:99:0${aIdx + 1}:43`, mac_vendor: 'IP Phone', ip_address: `10.0.20.${51 + aIdx}`, dhcp_hostname: `CONF-${ad.tag}`, vlan: 20, port_status: 'up', speed_mbps: '1000M', rx_mbps: 8.4, tx_mbps: 7.2, utilization_pct: 1.6, lldp_device_type: 'IP Phone', lldp_neighbor: `Conference-Phone (${ad.floor})`, poe_status: 'delivering', poe_watts: 11.2, mac_count: 1 });
+      setPort(ad.sw, '1/1/44', { port_description: `${ad.tag}-JP01 / 事務機專線`, mac_address: `02:00:5e:88:0${aIdx + 1}:44`, mac_vendor: 'Printer', ip_address: `10.0.40.${21 + aIdx}`, dhcp_hostname: `PRN-${ad.tag}`, vlan: 40, port_status: 'up', speed_mbps: '1000M', rx_mbps: 2.4, tx_mbps: 0.9, utilization_pct: 0.3, lldp_device_type: 'Printer', lldp_neighbor: `Network-Printer (${ad.floor})`, mac_count: 1 });
+      // 示範疑似下接 Hub / 桌上型小型交換器埠位（單埠偵測到多筆 MAC）
+      setPort(ad.sw, '1/1/42', { port_role: 'hub', port_description: `${ad.tag}-HUB / 疑似下接桌上型 Hub (偵測 3 筆 MAC)`, mac_address: `02:00:5e:77:0${aIdx + 1}:42`, mac_vendor: 'Desktop Hub / Mini-Switch', ip_address: `${ad.subnet}.242`, dhcp_hostname: `HUB-PORT-${ad.tag}`, vlan: ad.vlan, port_status: 'up', speed_mbps: '1000M', rx_mbps: 26.5, tx_mbps: 18.2, utilization_pct: 4.5, lldp_device_type: 'Hub / Multi-MAC', lldp_neighbor: `Multi-MAC (${3 + aIdx} hosts)`, mac_count: 3 + aIdx });
+      // 示範交換器間 LLDP Trunk 跨樓層互連埠（攜帶多 VLAN）
+      const peerSw = aIdx === 0 ? 'SW-ACC-B1' : 'SW-ACC-A1';
+      setPort(ad.sw, '1/1/48', { port_role: 'trunk', port_description: `LLDP Trunk → ${peerSw} (1/1/48)`, vlan: 1, tagged_vlans: '10,20,30,40,60', port_status: 'up', speed_mbps: '10G', rx_mbps: 312.4, tx_mbps: 288.0, utilization_pct: 6.0, lldp_device_type: 'Switch', lldp_neighbor: peerSw, lldp_remote_port: '1/1/48', mac_count: 12 });
     });
 
     const dateOffset = (days) => {
@@ -524,24 +529,66 @@
       return { status: 'ok', device_id: id, device_status: body.status, impact: computeRca(id) };
     }
 
+    if (cleanPath === '/api/topology/sync-lldp' && method === 'POST') {
+      const swCnt = store.devices.filter(d => d.device_role === 'core_switch' || d.device_role === 'access_switch').length;
+      const apCnt = store.devices.filter(d => d.device_role === 'wireless_ap').length;
+      return { status: 'ok', ssh_lldp_neighbors: 6, synced_aps: apCnt, linked_switches: swCnt, errors: [], message: `[靜態展示] LLDP 拓撲同步完成：已同步 ${apCnt} 顆無線 AP、${swCnt} 台交換器互連` };
+    }
+
     if (cleanPath === '/api/topology') {
-      const devIds = new Set(store.devices.map(d => d.switch_id));
+      const parseVlans = (v, tv) => {
+        const s = new Set();
+        if (v != null && Number(v) >= 1 && Number(v) <= 4094) s.add(Number(v));
+        String(tv || '').split(',').forEach(x => { const n = Number(x.trim()); if (n >= 1 && n <= 4094) s.add(n); });
+        return [...s].sort((a, b) => a - b);
+      };
+      const devById = Object.fromEntries(store.devices.map(d => [d.switch_id, d]));
+      const devIds = new Set(Object.keys(devById));
+      const allVlansSet = new Set();
       const nodes = store.devices.map(d => {
         const ps = store.bindings.filter(b => b.switch_id === d.switch_id);
         const ss = store.seats.filter(s => s.switch_id === d.switch_id);
         const validParent = (d.parent_device_id && devIds.has(d.parent_device_id) && d.parent_device_id !== d.switch_id) ? d.parent_device_id : null;
-        return { ...d, id: d.switch_id, parent_device_id: validParent, effective_parent_id: validParent, ports_up: ps.filter(p => p.port_status === 'up').length, ports_total: ps.length, anomalies: ps.filter(p => p.anomaly_flag).length, seats_count: ss.length, employees_count: ss.filter(s => s.emp_id).length, poe_watts: Number(ps.reduce((a, b) => a + (b.poe_watts || 0), 0).toFixed(1)) };
+        const swVlans = new Set();
+        ps.filter(p => p.port_status === 'up').forEach(p => parseVlans(p.vlan, p.tagged_vlans).forEach(v => { swVlans.add(v); allVlansSet.add(v); }));
+        if (d.ap_vlan) { swVlans.add(Number(d.ap_vlan)); allVlansSet.add(Number(d.ap_vlan)); }
+        const hubCnt = ps.filter(p => p.port_status === 'up' && (p.port_role === 'hub' || ((p.mac_count || 0) >= 2 && p.port_role === 'access'))).length;
+        const trunkCnt = ps.filter(p => p.port_status === 'up' && p.port_role === 'trunk').length;
+        const uplinkCnt = ps.filter(p => p.port_status === 'up' && p.port_role === 'uplink').length;
+        const apCnt = ps.filter(p => p.port_status === 'up' && p.port_role === 'ap').length;
+        return { ...d, id: d.switch_id, parent_device_id: validParent, effective_parent_id: validParent, ports_up: ps.filter(p => p.port_status === 'up').length, ports_total: ps.length, anomalies: ps.filter(p => p.anomaly_flag).length, seats_count: ss.length, employees_count: ss.filter(s => s.emp_id).length, poe_watts: Number(ps.reduce((a, b) => a + (b.poe_watts || 0), 0).toFixed(1)), active_vlans: [...swVlans].sort((a, b) => a - b), hub_ports_count: hubCnt, trunk_ports_count: trunkCnt, uplink_ports_count: uplinkCnt, ap_ports_count: apCnt };
       });
       const edges = [];
       const parentMap = {};
+      const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+      const seenPairs = new Map();
       nodes.forEach(d => {
         if (!d.parent_device_id) return;
         const pps = String(d.parent_port || '').split(',').map(x => x.trim());
         const matched = store.bindings.filter(b => b.switch_id === d.parent_device_id && pps.includes(b.switch_port));
         const maxUtil = Math.max(0, ...matched.map(m => m.utilization_pct || 0));
         const maxLoss = Math.max(0, ...matched.map(m => m.packet_loss_pct || 0));
+        const lVlans = new Set();
+        matched.forEach(m => parseVlans(m.vlan, m.tagged_vlans).forEach(v => lVlans.add(v)));
+        if (d.ap_vlan) lVlans.add(Number(d.ap_vlan));
+        const ltype = d.device_role === 'wireless_ap' ? 'ap' : d.device_role === 'server' ? 'server' : matched.some(m => m.port_role === 'trunk') ? 'trunk' : 'uplink';
         parentMap[d.id] = d.parent_device_id;
-        edges.push({ source: d.parent_device_id, target: d.id, source_port: d.parent_port, target_port: d.uplink_port, speed: matched[0]?.speed_mbps || d.port_speed_spec, status: d.device_status === 'down' ? 'down' : 'up', utilization_pct: maxUtil, packet_loss_pct: maxLoss, congested: maxUtil >= store.settings.traffic_warn_pct || maxLoss >= store.settings.packet_loss_warn_pct, inferred: false });
+        const eObj = { source: d.parent_device_id, target: d.id, source_port: d.parent_port, target_port: d.uplink_port || matched[0]?.lldp_remote_port || null, speed: matched[0]?.speed_mbps || d.port_speed_spec, status: d.device_status === 'down' ? 'down' : 'up', utilization_pct: maxUtil, packet_loss_pct: maxLoss, congested: maxUtil >= store.settings.traffic_warn_pct || maxLoss >= store.settings.packet_loss_warn_pct, inferred: false, lldp_verified: true, link_type: ltype, vlans: [...lVlans].sort((a, b) => a - b) };
+        edges.push(eObj);
+        seenPairs.set(pairKey(d.parent_device_id, d.id), eObj);
+      });
+      // LLDP 跨交換器 Trunk 互連線
+      store.bindings.filter(b => b.port_status === 'up' && b.lldp_neighbor && devById[b.lldp_neighbor] && b.lldp_neighbor !== b.switch_id).forEach(b => {
+        const pk = pairKey(b.switch_id, b.lldp_neighbor);
+        const bVlans = parseVlans(b.vlan, b.tagged_vlans);
+        if (seenPairs.has(pk)) {
+          const ex = seenPairs.get(pk);
+          ex.vlans = [...new Set([...(ex.vlans || []), ...bVlans])].sort((x, y) => x - y);
+          return;
+        }
+        const eObj = { source: b.switch_id, target: b.lldp_neighbor, source_port: b.switch_port, target_port: b.lldp_remote_port || b.switch_port, speed: b.speed_mbps || '10G', status: 'up', utilization_pct: b.utilization_pct || 0, packet_loss_pct: b.packet_loss_pct || 0, congested: false, inferred: false, lldp_verified: true, link_type: b.port_role === 'trunk' ? 'trunk' : 'uplink', vlans: bVlans };
+        edges.push(eObj);
+        seenPairs.set(pk, eObj);
       });
       const fws = nodes.filter(n => n.device_role === 'firewall');
       const cores = nodes.filter(n => n.device_role === 'core_switch');
@@ -562,15 +609,15 @@
         else if (n.device_role === 'wireless_ap') cand = (accs.find(a => n.floor && a.floor === n.floor)?.id) || pAcc || pCore || pFw;
         else if (n.device_role === 'server') cand = ([...cores, ...accs].find(s => n.floor && s.floor === n.floor)?.id) || pCore || pAcc || pFw;
         else cand = rootId;
-        if (cand && cand !== n.id && !wouldCycle(n.id, cand)) {
+        if (cand && cand !== n.id && !seenPairs.has(pairKey(cand, n.id)) && !wouldCycle(n.id, cand)) {
           parentMap[n.id] = cand;
           n.effective_parent_id = cand;
-          edges.push({ source: cand, target: n.id, source_port: null, target_port: null, speed: 'Auto', status: n.device_status === 'down' ? 'down' : 'up', utilization_pct: 0, packet_loss_pct: 0, congested: false, inferred: true });
+          edges.push({ source: cand, target: n.id, source_port: null, target_port: null, speed: 'Auto', status: n.device_status === 'down' ? 'down' : 'up', utilization_pct: 0, packet_loss_pct: 0, congested: false, inferred: true, lldp_verified: false, link_type: 'inferred', vlans: [] });
         }
       });
       const rca_by_device = {};
       store.devices.forEach(d => { rca_by_device[d.switch_id] = computeRca(d.switch_id); });
-      return { nodes, edges, rca_by_device };
+      return { nodes, edges, all_vlans: [...allVlansSet].sort((a, b) => a - b), rca_by_device };
     }
 
     if (cleanPath === '/api/racks') {
