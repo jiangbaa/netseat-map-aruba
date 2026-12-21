@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+import time
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -898,8 +899,149 @@ class DiscoveryService:
             "impacted_aps": [{"id": a["switch_id"], "floor": a["floor"], "clients": a["connected_clients"]} for a in impacted_aps],
         }
 
-    def set_ap_led_mode(self, ap_id: str, mode: str, operator: str = "it-admin") -> dict[str, Any]:
-        """切換無線 AP LED 燈模式（blink 閃爍定位 / normal 正常亮燈 / off 關燈模式）。"""
+    @staticmethod
+    def _strip_ansi(text: str) -> str:
+        return re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]|\r", "", text or "")
+
+    @classmethod
+    def _run_ap_ssh_commands(
+        cls,
+        *,
+        host: str,
+        port: int,
+        username: str,
+        password: str,
+        commands: list[str],
+        timeout: float = 10.0,
+    ) -> str:
+        """獨立 SSH 登入單台無線 AP，以互動式 Shell 逐行下達 CLI 並回傳完整終端輸出。"""
+        import paramiko
+
+        def _recv_until_prompt(chan: Any, max_wait: float = 3.5, idle_after_data: float = 0.55) -> str:
+            buf = ""
+            deadline = time.monotonic() + max_wait
+            last_data = time.monotonic()
+            while time.monotonic() < deadline:
+                if chan.recv_ready():
+                    chunk = chan.recv(4096).decode("utf-8", errors="ignore")
+                    if chunk:
+                        buf += chunk
+                        last_data = time.monotonic()
+                        clean = cls._strip_ansi(buf)
+                        tail = clean.rstrip()
+                        if "--More--" in tail or "-- More --" in tail:
+                            chan.send(" ")
+                            continue
+                        if re.search(r"([#>]\s*|\bPassword:\s*|\bUser:\s*|\bUsername:\s*)$", tail, re.I):
+                            # 等極短時間確保沒有殘留字元
+                            time.sleep(0.15)
+                            while chan.recv_ready():
+                                buf += chan.recv(4096).decode("utf-8", errors="ignore")
+                            break
+                else:
+                    if buf and (time.monotonic() - last_data) >= idle_after_data:
+                        break
+                    time.sleep(0.08)
+            return cls._strip_ansi(buf)
+
+        client = paramiko.SSHClient()
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        try:
+            client.connect(
+                hostname=host,
+                port=port,
+                username=username,
+                password=password,
+                timeout=timeout,
+                auth_timeout=timeout,
+                banner_timeout=timeout,
+                look_for_keys=False,
+                allow_agent=False,
+            )
+            chan = client.invoke_shell(term="vt100", width=160, height=48)
+            chan.settimeout(timeout)
+
+            transcript: list[str] = []
+            banner = _recv_until_prompt(chan, max_wait=4.0, idle_after_data=0.7)
+            if banner.strip():
+                transcript.append(banner.strip())
+
+            # 少數 AP 會在 shell 內再次詢問帳號或密碼
+            if re.search(r"(User|Username):\s*$", banner.rstrip(), re.I):
+                chan.send(f"{username}\n")
+                out_u = _recv_until_prompt(chan, max_wait=3.0)
+                if out_u.strip():
+                    transcript.append(out_u.strip())
+                banner = out_u
+            if re.search(r"Password:\s*$", banner.rstrip(), re.I):
+                chan.send(f"{password}\n")
+                out_p = _recv_until_prompt(chan, max_wait=3.0)
+                if out_p.strip():
+                    transcript.append(out_p.strip())
+                banner = out_p
+
+            # 若停在非特權模式 (>) 嘗試進入特權模式
+            if banner.rstrip().endswith(">"):
+                chan.send("enable\n")
+                out_en = _recv_until_prompt(chan, max_wait=2.5)
+                if re.search(r"Password:\s*$", out_en.rstrip(), re.I):
+                    chan.send(f"{password}\n")
+                    out_en += _recv_until_prompt(chan, max_wait=2.5)
+                if out_en.strip():
+                    transcript.append(out_en.strip())
+
+            for cmd in commands:
+                cmd_clean = cmd.strip()
+                if not cmd_clean:
+                    continue
+                chan.send(f"{cmd_clean}\n")
+                out = _recv_until_prompt(chan, max_wait=4.5, idle_after_data=0.65)
+                if out.strip():
+                    transcript.append(out.strip())
+
+            try:
+                chan.send("exit\n")
+                time.sleep(0.15)
+            except Exception:
+                pass
+            return "\n".join(transcript).strip()
+        finally:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _has_cli_error(output: str) -> str | None:
+        """檢查 AP CLI 回傳內容是否含語法錯誤或權限/角色限制。"""
+        low = (output or "").lower()
+        patterns = (
+            ("invalid input", "AP 拒絕指令（Invalid input，此韌體版本可能不支援該語法）"),
+            ("incomplete command", "AP 指令不完整（Incomplete command）"),
+            ("unknown command", "AP 不支援此指令（Unknown command）"),
+            ("must be run on", "此設定指令需在 Virtual Controller 主機上執行"),
+            ("only allowed on", "此設定指令僅允許於 Virtual Controller 上執行"),
+            ("not allowed on", "此單台成員 AP 不允許執行該設定模式指令"),
+            ("command cannot be executed", "此單台 AP 無法執行該指令"),
+            ("permission denied", "帳號權限不足（Permission denied）"),
+        )
+        for key, msg in patterns:
+            if key in low:
+                return msg
+        return None
+
+    def set_ap_led_mode(
+        self,
+        ap_id: str,
+        mode: str,
+        operator: str = "it-admin",
+        *,
+        host: str | None = None,
+        port: int = 22,
+        username: str | None = None,
+        password: str | None = None,
+    ) -> dict[str, Any]:
+        """獨立 SSH 登入單台無線 AP 切換 LED 燈模式（blink 閃爍定位 / normal 正常亮燈 / off 關燈模式）。"""
         norm_mode = mode.strip().lower()
         if norm_mode not in ("normal", "blink", "off"):
             raise ValueError("LED 模式僅支援 normal（正常）、blink（閃爍定位）、off（關閉 LED）")
@@ -912,90 +1054,228 @@ class DiscoveryService:
         if not ap:
             raise ValueError(f"找不到無線 AP {ap_id}")
 
-        ap_ip = str(ap["mgmt_ip"])
+        target_ip = self._safe_ipv4(host) if host and self._safe_ipv4(host) != "0.0.0.0" else str(ap["mgmt_ip"])
+        if host and self._safe_ipv4(host) != "0.0.0.0" and target_ip != str(ap["mgmt_ip"]):
+            self.db.execute("UPDATE network_devices SET mgmt_ip = ? WHERE switch_id = ?", (target_ip, ap_id))
+
+        prev_mode = (ap.get("led_mode") or "normal").lower()
         if norm_mode == "blink":
             cli_cmds = ["ap-leds blink"]
             label = "閃爍定位 (Locate Blink)"
             preview = [
-                f"# Wireless AP ({ap_id} / {ap_ip}) — LED 閃爍定位模式",
+                f"# 獨立 SSH 登入單台 AP ({ap_id} / {target_ip}:{port})",
+                f"ssh {username or settings.ap_ssh_username or 'admin'}@{target_ip}",
                 "ap-leds blink",
-                "! 或於控制器 CLI：ap-leds ap-name " + ap_id + " blink",
             ]
         elif norm_mode == "off":
-            cli_cmds = ["configure terminal", "led-operating-mode off", "end", "commit apply"]
+            cli_cmds = ["configure terminal", "led-off", "end", "commit apply"]
             label = "關閉 LED（暗燈模式）"
             preview = [
-                f"# Wireless AP ({ap_id} / {ap_ip}) — 關閉 LED 指示燈",
+                f"# 獨立 SSH 登入單台 AP ({ap_id} / {target_ip}:{port}) — Instant AP 關閉 LED",
+                f"ssh {username or settings.ap_ssh_username or 'admin'}@{target_ip}",
                 "configure terminal",
-                "  led-operating-mode off",
+                "  led-off",
                 "end",
                 "commit apply",
             ]
         else:
-            cli_cmds = ["configure terminal", "led-operating-mode normal", "end", "commit apply", "ap-leds normal"]
+            cli_cmds = ["ap-leds normal"]
+            if prev_mode == "off":
+                cli_cmds = ["configure terminal", "no led-off", "end", "commit apply", "ap-leds normal"]
             label = "正常亮燈 (Normal)"
             preview = [
-                f"# Wireless AP ({ap_id} / {ap_ip}) — 恢復正常 LED 燈號",
-                "configure terminal",
-                "  led-operating-mode normal",
-                "end",
-                "commit apply",
+                f"# 獨立 SSH 登入單台 AP ({ap_id} / {target_ip}:{port}) — 恢復正常亮燈",
+                f"ssh {username or settings.ap_ssh_username or 'admin'}@{target_ip}",
                 "ap-leds normal",
+                "! 若先前曾關閉 LED，請一併執行：configure terminal -> no led-off -> end -> commit apply",
             ]
 
+        ssh_user = (username or "").strip() or settings.ap_ssh_username.strip()
+        ssh_pass = password if (password is not None and password != "") else settings.ap_ssh_password
+
         remote_executed = False
+        needs_credentials = False
+        ssh_output = ""
+        error_detail: str | None = None
         remote_note = ""
-        if not settings.is_mock and settings.ap_ssh_username and settings.ap_ssh_password and ap_ip not in ("0.0.0.0", ""):
-            try:
-                from netmiko import ConnectHandler
 
-                with ConnectHandler(
-                    device_type="aruba_os",
-                    host=ap_ip,
-                    username=settings.ap_ssh_username,
-                    password=settings.ap_ssh_password,
-                    conn_timeout=8,
-                    auth_timeout=8,
-                    fast_cli=False,
-                ) as conn:
-                    for cmd in cli_cmds:
-                        conn.send_command_timing(cmd)
-                remote_executed = True
-                remote_note = "已透過 SSH 遠端套用至實體 AP"
-            except Exception as exc:
-                remote_note = f"遠端 SSH 連線未成功（{exc}），已記錄狀態並提供 CLI 指令"
-        elif not settings.is_mock:
-            remote_note = "尚未設定 .env 的 AP_SSH_USERNAME/AP_SSH_PASSWORD，已更新系統狀態並提供 CLI 指令"
-        else:
+        if settings.is_mock:
+            remote_executed = True
             remote_note = "模擬模式已切換 LED 狀態"
+            ssh_output = f"{ap_id}# " + f"\n{ap_id}# ".join(cli_cmds) + "\n[模擬模式執行成功]"
+        elif target_ip in ("0.0.0.0", ""):
+            needs_credentials = True
+            error_detail = "此 AP 尚未取得有效管理 IP（目前為 0.0.0.0），請在「單台登入」視窗填入該 AP 的實際 IP 後執行。"
+            remote_note = error_detail
+        elif not ssh_user or not ssh_pass:
+            needs_credentials = True
+            error_detail = "需輸入單台 AP 的 SSH 登入帳號與密碼（或在 .env 設定 AP_SSH_USERNAME / AP_SSH_PASSWORD）才能遠端控制實體燈號。"
+            remote_note = error_detail
+        else:
+            try:
+                ssh_output = self._run_ap_ssh_commands(
+                    host=target_ip,
+                    port=port,
+                    username=ssh_user,
+                    password=ssh_pass,
+                    commands=cli_cmds,
+                )
+                cli_err = self._has_cli_error(ssh_output)
+                # 若 Instant 的 led-off 不支援（例如其他韌體），自動改試 led-operating-mode off
+                if cli_err and norm_mode == "off" and "invalid input" in ssh_output.lower():
+                    fallback_cmds = ["configure terminal", "led-operating-mode off", "end", "commit apply"]
+                    fb_out = self._run_ap_ssh_commands(
+                        host=target_ip,
+                        port=port,
+                        username=ssh_user,
+                        password=ssh_pass,
+                        commands=fallback_cmds,
+                    )
+                    ssh_output = f"{ssh_output}\n--- Fallback CLI ---\n{fb_out}"
+                    cli_err = self._has_cli_error(fb_out)
 
-        prev_mode = ap.get("led_mode") or "normal"
-        self.db.execute("UPDATE network_devices SET led_mode = ? WHERE switch_id = ?", (norm_mode, ap_id))
-        self.record_history(
-            "ap_led_change",
-            f"無線 AP {ap_id} ({ap_ip}) LED 模式由 {prev_mode} 切換為 {norm_mode}（{label}）",
-            switch_id=ap.get("parent_device_id"),
-            switch_port=ap.get("parent_port"),
-            ip_address=ap_ip,
-            old_value=prev_mode,
-            new_value=norm_mode,
-        )
+                if cli_err:
+                    error_detail = cli_err
+                    remote_note = f"已連上 {target_ip}，但 AP 回報錯誤：{cli_err}（請展開下方真實終端輸出確認）"
+                else:
+                    remote_executed = True
+                    remote_note = f"已獨立 SSH 登入 {target_ip}:{port} 並套用至實體 AP"
+            except Exception as exc:
+                err_txt = str(exc)
+                if "authentication" in err_txt.lower():
+                    needs_credentials = True
+                    error_detail = f"SSH 帳密驗證失敗 ({target_ip}:{port})：{err_txt}"
+                elif "timed out" in err_txt.lower() or "refused" in err_txt.lower() or "unreachable" in err_txt.lower():
+                    error_detail = f"無法連線至 AP {target_ip}:{port}（請確認 AP WebUI 已開啟 System > Terminal access SSH 且網路可達）：{err_txt}"
+                else:
+                    error_detail = f"遠端 SSH 執行失敗 ({target_ip}:{port})：{err_txt}"
+                remote_note = error_detail
+
+        # 僅在實際成功（或模擬模式）時更新資料庫 LED 狀態，避免假成功誤導維運人員
+        if remote_executed:
+            self.db.execute("UPDATE network_devices SET led_mode = ? WHERE switch_id = ?", (norm_mode, ap_id))
+            self.record_history(
+                "ap_led_change",
+                f"無線 AP {ap_id} ({target_ip}) LED 模式由 {prev_mode} 切換為 {norm_mode}（{label}）",
+                switch_id=ap.get("parent_device_id"),
+                switch_port=ap.get("parent_port"),
+                ip_address=target_ip,
+                old_value=prev_mode,
+                new_value=norm_mode,
+            )
         self.log_audit(
             "ap_led_control",
             operator,
             ap_id,
-            f"切換無線 AP {ap_id} ({ap_ip}) LED → {label}（{remote_note}）",
-            "info",
+            f"單台 AP {ap_id} ({target_ip}) LED → {label}（{remote_note}）",
+            "info" if remote_executed else "warning",
         )
         return {
-            "status": "success",
+            "status": "success" if remote_executed else "error",
             "ap_id": ap_id,
-            "mgmt_ip": ap_ip,
-            "led_mode": norm_mode,
+            "mgmt_ip": target_ip,
+            "led_mode": norm_mode if remote_executed else prev_mode,
+            "requested_mode": norm_mode,
             "remote_executed": remote_executed,
-            "message": f"AP {ap_id} LED 已切換為【{label}】— {remote_note}",
+            "needs_credentials": needs_credentials,
+            "error_detail": error_detail,
+            "ssh_output": ssh_output,
+            "message": f"AP {ap_id} ({target_ip})【{label}】— {remote_note}",
             "commands_preview": preview,
         }
+
+    def exec_ap_ssh_commands(
+        self,
+        ap_id: str,
+        commands: list[str],
+        operator: str = "it-admin",
+        *,
+        host: str | None = None,
+        port: int = 22,
+        username: str | None = None,
+        password: str | None = None,
+    ) -> dict[str, Any]:
+        """獨立 SSH 登入單台 AP 並執行自訂 CLI 指令（例如 ap-leds blink / show summary / show clients）。"""
+        ap = self.db.fetch_one(
+            "SELECT switch_id, mgmt_ip, parent_device_id, parent_port, led_mode "
+            "FROM network_devices WHERE switch_id = ? AND device_role = 'wireless_ap'",
+            (ap_id,),
+        )
+        if not ap:
+            raise ValueError(f"找不到無線 AP {ap_id}")
+
+        clean_cmds = [c.strip() for c in commands if c and c.strip()]
+        if not clean_cmds:
+            raise ValueError("請輸入至少一行 CLI 指令")
+
+        target_ip = self._safe_ipv4(host) if host and self._safe_ipv4(host) != "0.0.0.0" else str(ap["mgmt_ip"])
+        if host and self._safe_ipv4(host) != "0.0.0.0" and target_ip != str(ap["mgmt_ip"]):
+            self.db.execute("UPDATE network_devices SET mgmt_ip = ? WHERE switch_id = ?", (target_ip, ap_id))
+
+        ssh_user = (username or "").strip() or settings.ap_ssh_username.strip()
+        ssh_pass = password if (password is not None and password != "") else settings.ap_ssh_password
+
+        if settings.is_mock:
+            out = f"{ap_id}# " + f"\n{ap_id}# ".join(clean_cmds) + "\n[模擬模式執行完成]"
+            return {
+                "status": "success",
+                "ap_id": ap_id,
+                "mgmt_ip": target_ip,
+                "remote_executed": True,
+                "ssh_output": out,
+                "message": f"[模擬模式] 已於 {ap_id} ({target_ip}) 執行 {len(clean_cmds)} 行指令",
+            }
+
+        if target_ip in ("0.0.0.0", ""):
+            raise ValueError("請先輸入此 AP 的實際管理 IP 位址")
+        if not ssh_user or not ssh_pass:
+            raise ValueError("請輸入登入此單台 AP 的 SSH 帳號與密碼")
+
+        try:
+            ssh_output = self._run_ap_ssh_commands(
+                host=target_ip,
+                port=port,
+                username=ssh_user,
+                password=ssh_pass,
+                commands=clean_cmds,
+            )
+            cli_err = self._has_cli_error(ssh_output)
+            # 若使用者透過自訂指令切換了 ap-leds / led-off，同步更新資料庫狀態
+            joined_low = " ".join(clean_cmds).lower()
+            if not cli_err:
+                if "ap-leds blink" in joined_low:
+                    self.db.execute("UPDATE network_devices SET led_mode = 'blink' WHERE switch_id = ?", (ap_id,))
+                elif "ap-leds normal" in joined_low or "no led-off" in joined_low:
+                    self.db.execute("UPDATE network_devices SET led_mode = 'normal' WHERE switch_id = ?", (ap_id,))
+                elif "led-off" in joined_low:
+                    self.db.execute("UPDATE network_devices SET led_mode = 'off' WHERE switch_id = ?", (ap_id,))
+            self.log_audit(
+                "ap_ssh_exec",
+                operator,
+                ap_id,
+                f"獨立 SSH 登入 AP {ap_id} ({target_ip}:{port}) 執行指令：{' ; '.join(clean_cmds[:4])}",
+                "warning" if cli_err else "info",
+            )
+            return {
+                "status": "error" if cli_err else "success",
+                "ap_id": ap_id,
+                "mgmt_ip": target_ip,
+                "remote_executed": not bool(cli_err),
+                "error_detail": cli_err,
+                "ssh_output": ssh_output,
+                "message": f"AP {ap_id} ({target_ip}) " + (f"回報：{cli_err}" if cli_err else f"已執行 {len(clean_cmds)} 行指令"),
+            }
+        except Exception as exc:
+            self.log_audit("ap_ssh_exec", operator, ap_id, f"獨立 SSH 登入 AP {ap_id} ({target_ip}:{port}) 失敗：{exc}", "warning")
+            return {
+                "status": "error",
+                "ap_id": ap_id,
+                "mgmt_ip": target_ip,
+                "remote_executed": False,
+                "error_detail": str(exc),
+                "ssh_output": "",
+                "message": f"SSH 連線失敗 ({target_ip}:{port})：{exc}",
+            }
 
     @staticmethod
     def _clean_ap_id(raw_name: str, switch_id: str, switch_port: str) -> str:

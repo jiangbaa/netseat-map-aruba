@@ -841,6 +841,7 @@
         items: aps,
         cores,
         switches,
+        ap_ssh_configured: true,
       };
     }
 
@@ -854,16 +855,34 @@
       const apId = decodeURIComponent(apLedMatch[1]);
       const ap = store.devices.find(d => d.switch_id === apId && d.device_role === 'wireless_ap');
       if (!ap) throw new Error(`找不到無線 AP ${apId}`);
+      if (body.host && body.host !== '0.0.0.0') ap.mgmt_ip = body.host;
       const mode = String(body.mode || 'normal').toLowerCase();
       ap.led_mode = mode;
       const labels = { blink: '閃爍定位 (Locate Blink)', off: '關閉 LED（暗燈模式）', normal: '正常亮燈 (Normal)' };
       const preview = mode === 'blink'
-        ? [`# Wireless AP (${apId} / ${ap.mgmt_ip})`, 'ap-leds blink', `! 或於控制器：ap-leds ap-name ${apId} blink`]
+        ? [`# 獨立 SSH 登入單台 AP (${apId} / ${ap.mgmt_ip})`, `ssh ${body.username || 'admin'}@${ap.mgmt_ip}`, 'ap-leds blink']
         : mode === 'off'
-          ? [`# Wireless AP (${apId} / ${ap.mgmt_ip})`, 'configure terminal', '  led-operating-mode off', 'end', 'commit apply']
-          : [`# Wireless AP (${apId} / ${ap.mgmt_ip})`, 'configure terminal', '  led-operating-mode normal', 'end', 'commit apply', 'ap-leds normal'];
-      addLog('ap_led_control', 'demo-user', apId, `[靜態展示] 切換無線 AP ${apId} LED → ${labels[mode] || mode}`);
-      return { status: 'success', ap_id: apId, mgmt_ip: ap.mgmt_ip, led_mode: mode, remote_executed: false, message: `[靜態展示] AP ${apId} LED 已切換為【${labels[mode] || mode}】`, commands_preview: preview };
+          ? [`# 獨立 SSH 登入單台 AP (${apId} / ${ap.mgmt_ip})`, `ssh ${body.username || 'admin'}@${ap.mgmt_ip}`, 'configure terminal', '  led-off', 'end', 'commit apply']
+          : [`# 獨立 SSH 登入單台 AP (${apId} / ${ap.mgmt_ip})`, `ssh ${body.username || 'admin'}@${ap.mgmt_ip}`, 'ap-leds normal'];
+      const sshOut = `${apId}# ${mode === 'blink' ? 'ap-leds blink' : mode === 'off' ? 'configure terminal\n' + apId + '(config)# led-off\n' + apId + '(config)# end\n' + apId + '# commit apply' : 'ap-leds normal'}\n[靜態展示模擬輸出：成功]`;
+      addLog('ap_led_control', 'demo-user', apId, `[靜態展示] 獨立登入 AP ${apId} LED → ${labels[mode] || mode}`);
+      return { status: 'success', ap_id: apId, mgmt_ip: ap.mgmt_ip, led_mode: mode, remote_executed: true, needs_credentials: false, ssh_output: sshOut, message: `[靜態展示] AP ${apId} LED 已切換為【${labels[mode] || mode}】`, commands_preview: preview };
+    }
+
+    const apSshMatch = cleanPath.match(/^\/api\/aps\/([^/]+)\/ssh-exec$/);
+    if (apSshMatch && method === 'POST') {
+      const apId = decodeURIComponent(apSshMatch[1]);
+      const ap = store.devices.find(d => d.switch_id === apId && d.device_role === 'wireless_ap');
+      if (!ap) throw new Error(`找不到無線 AP ${apId}`);
+      if (body.host && body.host !== '0.0.0.0') ap.mgmt_ip = body.host;
+      const cmds = Array.isArray(body.commands) ? body.commands : [];
+      const joined = cmds.join(' ').toLowerCase();
+      if (joined.includes('ap-leds blink')) ap.led_mode = 'blink';
+      else if (joined.includes('ap-leds normal') || joined.includes('no led-off')) ap.led_mode = 'normal';
+      else if (joined.includes('led-off')) ap.led_mode = 'off';
+      const sshOut = cmds.map(c => `${apId}# ${c}`).join('\n') + '\n[靜態展示模擬輸出：執行完成]';
+      addLog('ap_ssh_exec', 'demo-user', apId, `[靜態展示] 獨立登入 AP ${apId} 執行：${cmds.join(' ; ')}`);
+      return { status: 'success', ap_id: apId, mgmt_ip: ap.mgmt_ip, remote_executed: true, ssh_output: sshOut, message: `[靜態展示] 已於 ${apId} (${ap.mgmt_ip}) 執行 ${cmds.length} 行指令` };
     }
 
     throw new Error(`Unsupported static demo route: ${method} ${cleanPath}`);

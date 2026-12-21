@@ -1858,7 +1858,7 @@ function initEvents() {
     } catch (err) { showToast(`新增設備失敗：${err.message}`); }
   };
 
-  // Module 7: Wireless AP Monitor & LED Locate listeners
+  // Module 7: Wireless AP Monitor, Direct Per-AP SSH Login & LED Locate listeners
   document.getElementById('apSearchInput').oninput = () => renderApsView();
   document.getElementById('apFloorFilter').onchange = () => renderApsView();
   document.getElementById('apStatusFilter').onchange = () => renderApsView();
@@ -1867,6 +1867,123 @@ function initEvents() {
     if (useStaticMock && window.NetSeatStaticMock) window.NetSeatStaticMock.exportCsv('aps');
     else window.location.href = '/api/export/aps-csv';
   };
+
+  const apLoginModal = document.getElementById('apLoginModal');
+  const getApSshCreds = () => {
+    try { return JSON.parse(sessionStorage.getItem('netseat_ap_ssh_session') || '{}'); }
+    catch { return {}; }
+  };
+  const saveApSshCreds = (user, pass, port) => {
+    const remember = document.getElementById('apSshRememberSession')?.checked;
+    if (remember && user && pass) {
+      sessionStorage.setItem('netseat_ap_ssh_session', JSON.stringify({ username: user, password: pass, port: Number(port) || 22 }));
+    } else if (!remember) {
+      sessionStorage.removeItem('netseat_ap_ssh_session');
+    }
+  };
+
+  window.openApLoginModal = (apId, hintMsg = null, presetCmd = null) => {
+    const ap = (state.apsData?.items || []).find(a => a.ap_id === apId);
+    const saved = getApSshCreds();
+    document.getElementById('apSshTargetId').value = apId;
+    document.getElementById('apLoginTitle').textContent = `獨立登入單台 AP：${apId}`;
+    document.getElementById('apLoginSubtitle').textContent = ap
+      ? `連接交換器：${ap.parent_switch_id || '—'} · Port ${ap.parent_port || '—'} · VLAN ${ap.vlan ?? '—'}`
+      : '透過 SSH 直接連線至單台 AP 下達 LED 或 CLI 指令';
+    document.getElementById('apSshHost').value = (ap && ap.mgmt_ip && ap.mgmt_ip !== '0.0.0.0') ? ap.mgmt_ip : '';
+    document.getElementById('apSshPort').value = saved.port || 22;
+    document.getElementById('apSshUser').value = saved.username || '';
+    document.getElementById('apSshPass').value = saved.password || '';
+    if (presetCmd) document.getElementById('apSshCustomCmds').value = presetCmd;
+    const outEl = document.getElementById('apSshTerminalOut');
+    const stEl = document.getElementById('apSshExecState');
+    if (hintMsg) {
+      outEl.style.color = '#fbbf24';
+      outEl.textContent = hintMsg;
+      stEl.textContent = '請確認 IP 與帳密';
+    } else {
+      outEl.style.color = '#bef264';
+      outEl.textContent = '請輸入此台 AP 的 SSH 帳密（或留空使用 .env 預設），並點選上方 LED 按鈕或執行自訂指令...';
+      stEl.textContent = '待命';
+    }
+    apLoginModal.classList.add('show');
+  };
+
+  const runApModalLed = async (mode) => {
+    const apId = document.getElementById('apSshTargetId').value;
+    const host = document.getElementById('apSshHost').value.trim() || null;
+    const port = Number(document.getElementById('apSshPort').value) || 22;
+    const username = document.getElementById('apSshUser').value.trim() || null;
+    const password = document.getElementById('apSshPass').value || null;
+    saveApSshCreds(username, password, port);
+    const outEl = document.getElementById('apSshTerminalOut');
+    const stEl = document.getElementById('apSshExecState');
+    stEl.textContent = `連線 ${host || apId} 執行中...`;
+    outEl.style.color = '#93c5fd';
+    outEl.textContent = `正在獨立 SSH 登入 ${host || apId}:${port} 下達 LED (${mode}) 指令...`;
+    try {
+      const res = await api(`/api/aps/${encodeURIComponent(apId)}/led`, {
+        method: 'POST',
+        body: JSON.stringify({ mode, operator: 'it-admin', host, port, username, password }),
+      });
+      showToast(res.message);
+      stEl.textContent = res.remote_executed ? '✅ 實體 AP 執行成功' : '⚠ 未套用至實體 AP';
+      outEl.style.color = res.remote_executed ? '#bef264' : '#fca5a5';
+      const blocks = [];
+      if (res.error_detail) blocks.push(`[診斷訊息] ${res.error_detail}`);
+      if (res.ssh_output) blocks.push(res.ssh_output);
+      else if (res.commands_preview?.length) blocks.push(res.commands_preview.join('\n'));
+      outEl.textContent = blocks.join('\n\n') || res.message;
+      await loadAllData();
+    } catch (err) {
+      stEl.textContent = '❌ 執行失敗';
+      outEl.style.color = '#fca5a5';
+      outEl.textContent = err.message;
+      showToast(`LED 控制失敗：${err.message}`);
+    }
+  };
+
+  bindClick('btnCloseApLoginModal', () => apLoginModal.classList.remove('show'));
+  bindClick('btnCancelApLoginModal', () => apLoginModal.classList.remove('show'));
+  bindClick('btnApModalBlink', () => runApModalLed('blink'));
+  bindClick('btnApModalNormal', () => runApModalLed('normal'));
+  bindClick('btnApModalOff', () => runApModalLed('off'));
+  document.querySelectorAll('[data-ap-preset-cmd]').forEach(btn => {
+    btn.onclick = () => {
+      document.getElementById('apSshCustomCmds').value = btn.dataset.apPresetCmd;
+    };
+  });
+  bindClick('btnApModalExec', async () => {
+    const apId = document.getElementById('apSshTargetId').value;
+    const host = document.getElementById('apSshHost').value.trim() || null;
+    const port = Number(document.getElementById('apSshPort').value) || 22;
+    const username = document.getElementById('apSshUser').value.trim() || null;
+    const password = document.getElementById('apSshPass').value || null;
+    const cmds = document.getElementById('apSshCustomCmds').value.split('\n').map(s => s.trim()).filter(Boolean);
+    if (!cmds.length) { showToast('請輸入至少一行 CLI 指令'); return; }
+    saveApSshCreds(username, password, port);
+    const outEl = document.getElementById('apSshTerminalOut');
+    const stEl = document.getElementById('apSshExecState');
+    stEl.textContent = `連線 ${host || apId} 執行中...`;
+    outEl.style.color = '#93c5fd';
+    outEl.textContent = `正在獨立 SSH 登入 ${host || apId}:${port} 執行自訂指令...`;
+    try {
+      const res = await api(`/api/aps/${encodeURIComponent(apId)}/ssh-exec`, {
+        method: 'POST',
+        body: JSON.stringify({ commands: cmds, operator: 'it-admin', host, port, username, password }),
+      });
+      showToast(res.message);
+      stEl.textContent = res.remote_executed ? '✅ 指令執行完成' : '⚠ 指令執行異常';
+      outEl.style.color = res.remote_executed ? '#bef264' : '#fca5a5';
+      outEl.textContent = (res.error_detail ? `[診斷訊息] ${res.error_detail}\n\n` : '') + (res.ssh_output || res.message);
+      await loadAllData();
+    } catch (err) {
+      stEl.textContent = '❌ 執行失敗';
+      outEl.style.color = '#fca5a5';
+      outEl.textContent = err.message;
+      showToast(`SSH 執行失敗：${err.message}`);
+    }
+  });
 }
 
 /* ============================================================================
@@ -2329,6 +2446,7 @@ function renderApsView() {
                 </div>
               </td>
               <td style="white-space:nowrap;">
+                <button class="btn btn-sm btn-primary" data-ap-ssh-login="${esc(ap.ap_id)}" title="獨立 SSH 登入此單台 AP 控制 LED 或下達 CLI 指令">🔑 單台登入</button>
                 ${ap.parent_switch_id && ap.parent_port
                   ? `<button class="btn btn-sm btn-warn" data-ap-poe="${esc(ap.parent_switch_id)}|${esc(ap.parent_port)}|${esc(ap.ap_id)}" title="透過交換器埠位重啟 AP PoE 供電">⚡ 重啟PoE</button>`
                   : ''}
@@ -2341,19 +2459,51 @@ function renderApsView() {
     </table>
   `;
 
+  wrap.querySelectorAll('[data-ap-ssh-login]').forEach(btn => {
+    btn.onclick = () => window.openApLoginModal(btn.dataset.apSshLogin);
+  });
+
   wrap.querySelectorAll('[data-ap-led]').forEach(btn => {
     btn.onclick = async () => {
       const [apId, mode] = btn.dataset.apLed.split('|');
+      let saved = {};
+      try { saved = JSON.parse(sessionStorage.getItem('netseat_ap_ssh_session') || '{}'); } catch { saved = {}; }
+      const apObj = rows.find(a => a.ap_id === apId);
+      const isLive = !useStaticMock;
+      const missingIp = !apObj || !apObj.mgmt_ip || apObj.mgmt_ip === '0.0.0.0';
+      const missingCreds = isLive && !apsData.ap_ssh_configured && !(saved.username && saved.password);
+      if (isLive && (missingIp || missingCreds)) {
+        const hint = missingIp
+          ? `AP ${apId} 尚未取得有效管理 IP，請填入實際 IP 與 SSH 帳密後直接按上方按鈕執行。`
+          : `尚未輸入單台 AP 的 SSH 登入帳密（亦未在 .env 設定預設帳密）。請輸入帳密後點選上方 LED 按鈕，勾選暫存後即可直接點擊清單按鈕控制其他 AP。`;
+        window.openApLoginModal(apId, hint, mode === 'blink' ? 'ap-leds blink' : mode === 'off' ? 'configure terminal\nled-off\nend\ncommit apply' : 'ap-leds normal');
+        return;
+      }
       try {
+        showToast(`正在獨立 SSH 登入 ${apId} 執行 LED (${mode})...`);
         const res = await api(`/api/aps/${encodeURIComponent(apId)}/led`, {
           method: 'POST',
-          body: JSON.stringify({ mode, operator: 'it-admin' }),
+          body: JSON.stringify({
+            mode,
+            operator: 'it-admin',
+            port: saved.port || 22,
+            username: saved.username || null,
+            password: saved.password || null,
+          }),
         });
         showToast(res.message);
-        if (res.commands_preview && res.commands_preview.length) {
-          document.getElementById('apLedCliTitle').textContent = `AP ${apId} LED 控制指令預覽 (${res.remote_executed ? '已遠端 SSH 套用' : '可於控制器/AP CLI 執行'})`;
-          document.getElementById('apLedCliCode').textContent = res.commands_preview.join('\n');
-          document.getElementById('apLedCliWrap').style.display = 'block';
+        const titleEl = document.getElementById('apLedCliTitle');
+        const codeEl = document.getElementById('apLedCliCode');
+        titleEl.textContent = `AP ${apId} (${res.mgmt_ip || ''}) — ${res.remote_executed ? '✅ 已獨立 SSH 套用至實體 AP' : '⚠ 未能套用至實體 AP（請確認連線與帳密）'}`;
+        titleEl.style.color = res.remote_executed ? '#4ade80' : '#fbbf24';
+        const lines = [];
+        if (res.error_detail) lines.push(`[診斷訊息] ${res.error_detail}`);
+        if (res.ssh_output) lines.push('--- AP 真實 SSH 終端輸出 ---\n' + res.ssh_output);
+        if (res.commands_preview && res.commands_preview.length) lines.push('--- 對應單台 AP CLI 指令 ---\n' + res.commands_preview.join('\n'));
+        codeEl.textContent = lines.join('\n\n');
+        document.getElementById('apLedCliWrap').style.display = 'block';
+        if (res.needs_credentials && !useStaticMock) {
+          window.openApLoginModal(apId, res.error_detail || res.message);
         }
         await loadAllData();
       } catch (err) { showToast(`LED 控制失敗：${err.message}`); }

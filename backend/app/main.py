@@ -21,6 +21,7 @@ from .config import settings
 from .database import db
 from .models import (
     ApLedControlRequest,
+    ApSshExecRequest,
     ClientReportRequest,
     DeviceCreateRequest,
     DeviceStatusSimRequest,
@@ -995,7 +996,13 @@ def list_wireless_aps(
         }
         for d in all_devs if d.get("device_role") == "access_switch"
     ]
-    return {"summary": summary, "items": filtered, "cores": cores, "switches": switches}
+    return {
+        "summary": summary,
+        "items": filtered,
+        "cores": cores,
+        "switches": switches,
+        "ap_ssh_configured": bool(settings.ap_ssh_username.strip() and settings.ap_ssh_password),
+    }
 
 
 @app.post("/api/aps/sync-from-switches")
@@ -1014,10 +1021,36 @@ def sync_aps_from_switches() -> dict[str, Any]:
 
 @app.post("/api/aps/{ap_id}/led")
 def control_ap_led(ap_id: str, payload: ApLedControlRequest) -> dict[str, Any]:
-    """控制無線 AP LED 燈狀態（blink 閃爍定位 / normal 正常亮燈 / off 關燈模式），方便維運人員實體查詢 AP 位置。"""
+    """獨立 SSH 登入單台無線 AP 控制 LED 燈（blink 閃爍定位 / normal 正常亮燈 / off 關燈模式）。"""
     assert discovery_service is not None
     try:
-        return discovery_service.set_ap_led_mode(ap_id, payload.mode, payload.operator)
+        return discovery_service.set_ap_led_mode(
+            ap_id,
+            payload.mode,
+            payload.operator,
+            host=payload.host,
+            port=payload.port,
+            username=payload.username,
+            password=payload.password,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/aps/{ap_id}/ssh-exec")
+def exec_ap_ssh(ap_id: str, payload: ApSshExecRequest) -> dict[str, Any]:
+    """獨立 SSH 登入單台無線 AP 執行自訂 CLI 指令並即時回傳終端輸出。"""
+    assert discovery_service is not None
+    try:
+        return discovery_service.exec_ap_ssh_commands(
+            ap_id,
+            payload.commands,
+            payload.operator,
+            host=payload.host,
+            port=payload.port,
+            username=payload.username,
+            password=payload.password,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
