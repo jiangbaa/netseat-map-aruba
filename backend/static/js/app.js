@@ -35,9 +35,40 @@ const state = {
   selectedPortInfo: null,
 
   selectedTopoDeviceId: '',
+  topoFilter: 'all',
+  chassisVlanFilter: 'all',
   activeRca: null,
   editMode: false,
 };
+
+// 高對比 VLAN 色彩表：確保同一 VLAN 在所有交換器與拓撲圖上永遠呈現相同專屬顏色
+const VLAN_COLOR_PALETTE = [
+  { bg: '#14532d', border: '#22c55e', text: '#dcfce7', chip: '#16a34a', soft: '#dcfce7' }, // 翠綠
+  { bg: '#1e3a8a', border: '#60a5fa', text: '#dbeafe', chip: '#2563eb', soft: '#dbeafe' }, // 寶藍
+  { bg: '#581c87', border: '#c084fc', text: '#f3e8ff', chip: '#9333ea', soft: '#f3e8ff' }, // 亮紫
+  { bg: '#831843', border: '#f472b6', text: '#fce7f3', chip: '#db2777', soft: '#fce7f3' }, // 玫紅
+  { bg: '#155e75', border: '#22d3ee', text: '#cffafe', chip: '#0891b2', soft: '#cffafe' }, // 青藍
+  { bg: '#713f12', border: '#facc15', text: '#fef9c3', chip: '#ca8a04', soft: '#fef9c3' }, // 金黃
+  { bg: '#365314', border: '#a3e635', text: '#ecfccb', chip: '#65a30d', soft: '#ecfccb' }, // 萊姆綠
+  { bg: '#701a75', border: '#e879f9', text: '#fae8ff', chip: '#c026d3', soft: '#fae8ff' }, // 紫紅
+  { bg: '#064e3b', border: '#34d399', text: '#d1fae5', chip: '#059669', soft: '#d1fae5' }, // 碧綠
+  { bg: '#312e81', border: '#818cf8', text: '#e0e7ff', chip: '#4f46e5', soft: '#e0e7ff' }, // 靛藍
+  { bg: '#7c2d12', border: '#fb923c', text: '#ffedd5', chip: '#ea580c', soft: '#ffedd5' }, // 暖橘
+  { bg: '#4c0519', border: '#fb7185', text: '#ffe4e6', chip: '#e11d48', soft: '#ffe4e6' }, // 緋紅
+];
+
+const VLAN_FIXED_INDEX = { 1: 8, 10: 0, 20: 1, 30: 2, 40: 3, 50: 4, 60: 5, 70: 6, 80: 7, 99: 9, 100: 10, 200: 11 };
+
+function getVlanColor(vlan) {
+  const num = Number(vlan);
+  if (!Number.isFinite(num) || num <= 0) {
+    return { bg: '#1e293b', border: '#64748b', text: '#e2e8f0', chip: '#64748b', soft: '#f1f5f9' };
+  }
+  const idx = VLAN_FIXED_INDEX[num] !== undefined
+    ? VLAN_FIXED_INDEX[num]
+    : Math.abs((num * 7 + 3) % VLAN_COLOR_PALETTE.length);
+  return VLAN_COLOR_PALETTE[idx];
+}
 
 const VLAN_OPTIONS = [
   { id: 10, label: 'VLAN 10 — 一般辦公網段' },
@@ -827,17 +858,49 @@ function computeLocalRcaFallback(deviceId) {
 
 function renderTopologyView() {
   const svg = document.getElementById('topologySvg');
-  const { nodes, edges } = state.topology;
+  const filterBar = document.getElementById('topoFilterBar');
+  const { nodes = [], edges = [] } = state.topology || {};
   const impactedSet = new Set(state.activeRca ? state.activeRca.impacted_device_ids : []);
 
-  if (!nodes || !nodes.length) {
+  // 彙整全網所有 VLAN 與 Hub 埠數供互動篩選列使用
+  const allVlans = (state.topology && state.topology.all_vlans && state.topology.all_vlans.length)
+    ? state.topology.all_vlans
+    : [...new Set(nodes.flatMap(n => n.active_vlans || []))].sort((a, b) => a - b);
+  const totalHubPorts = nodes.reduce((acc, n) => acc + (n.hub_ports_count || 0), 0);
+
+  if (filterBar) {
+    const f = state.topoFilter || 'all';
+    filterBar.innerHTML = `
+      <span style="font-weight:700;color:var(--text-muted);">拓撲高亮篩選：</span>
+      <button class="vlan-pill ${f === 'all' ? 'active' : ''}" data-topo-filter="all">全部顯示</button>
+      <button class="vlan-pill ${f === 'link:uplink' ? 'active' : ''}" data-topo-filter="link:uplink" style="border-color:#2563eb;color:#1d4ed8;"><span class="vlan-swatch" style="background:#2563eb;"></span>⬆ Uplink</button>
+      <button class="vlan-pill ${f === 'link:trunk' ? 'active' : ''}" data-topo-filter="link:trunk" style="border-color:#7c3aed;color:#6d28d9;"><span class="vlan-swatch" style="background:#7c3aed;"></span>⇄ Trunk</button>
+      <button class="vlan-pill ${f === 'link:ap' ? 'active' : ''}" data-topo-filter="link:ap" style="border-color:#0d9488;color:#0f766e;"><span class="vlan-swatch" style="background:#0d9488;"></span>📶 無線 AP</button>
+      <button class="vlan-pill ${f === 'role:hub' ? 'active' : ''}" data-topo-filter="role:hub" style="border-color:#ea580c;color:#c2410c;"><span class="vlan-swatch" style="background:#ea580c;"></span>⑂ 疑似接 Hub (${totalHubPorts})</button>
+      ${allVlans.length ? '<span style="color:var(--border-strong);">|</span><span style="font-weight:700;color:var(--text-muted);">依 VLAN 辨識跨交換器：</span>' : ''}
+      ${allVlans.map(v => {
+        const vc = getVlanColor(v);
+        const isAct = f === `vlan:${v}`;
+        return `<button class="vlan-pill ${isAct ? 'active' : ''}" data-topo-filter="vlan:${v}" style="border-color:${vc.chip};background:${isAct ? vc.soft : '#fff'};color:${vc.bg};"><span class="vlan-swatch" style="background:${vc.chip};"></span>VLAN ${v}</button>`;
+      }).join('')}
+    `;
+    filterBar.querySelectorAll('[data-topo-filter]').forEach(btn => {
+      btn.onclick = () => {
+        const next = btn.dataset.topoFilter;
+        state.topoFilter = (state.topoFilter === next && next !== 'all') ? 'all' : next;
+        renderTopologyView();
+      };
+    });
+  }
+
+  if (!nodes.length) {
     svg.setAttribute('viewBox', '0 0 1180 320');
     svg.innerHTML = `<text x="590" y="160" text-anchor="middle" fill="#64748b" font-size="14">尚未納管網路設備：請點擊右上角「＋ 新增設備」加入交換器、防火牆或無線 AP。</text>`;
     renderTopoInspector();
     return;
   }
 
-  // 建立子節點 -> 有效父節點對照，讓子設備依父節點 X 座標排序以減少連線交錯
+  // 建立子節點 -> 有效父節點對照，讓子設備依父節點 X 座標排序以大幅減少連線交錯
   const effectiveParent = {};
   edges.forEach(e => {
     if (!effectiveParent[e.target]) effectiveParent[e.target] = e.source;
@@ -848,19 +911,18 @@ function renderTopologyView() {
     }
   });
 
-  // 依角色分層（涵蓋所有設備，不遺漏任何新加入節點）
+  // 依角色分層，保留充裕寬高放 VLAN 色塊與 Hub 標記，避免卡片重疊
   const knownRoles = new Set(['firewall', 'core_switch', 'access_switch', 'wireless_ap', 'server']);
   const tierDefs = [
-    { key: 'firewall', label: '邊界防火牆（Edge Firewall）', color: '#b45309', items: nodes.filter(n => n.device_role === 'firewall'), w: 236, h: 64, maxCols: 4, gapX: 28, rowGapY: 22 },
-    { key: 'core_switch', label: '核心層交換器（Core Switches）', color: '#1d4ed8', items: nodes.filter(n => n.device_role === 'core_switch'), w: 244, h: 68, maxCols: 4, gapX: 28, rowGapY: 22 },
-    { key: 'access_switch', label: '接入層交換器（Access Switches）', color: '#0f766e', items: nodes.filter(n => n.device_role === 'access_switch'), w: 194, h: 76, maxCols: 6, gapX: 22, rowGapY: 26 },
-    { key: 'wireless_ap', label: '無線基地台（Wireless AP · PoE+）', color: '#0369a1', items: nodes.filter(n => n.device_role === 'wireless_ap'), w: 142, h: 58, maxCols: 7, gapX: 18, rowGapY: 22 },
-    { key: 'server', label: '伺服器與監控主機（Servers & Hosts）', color: '#475569', items: nodes.filter(n => n.device_role === 'server' || !knownRoles.has(n.device_role)), w: 198, h: 56, maxCols: 5, gapX: 22, rowGapY: 22 },
+    { key: 'firewall', label: '邊界防火牆（Edge Firewall）', color: '#b45309', items: nodes.filter(n => n.device_role === 'firewall'), w: 240, h: 68, maxCols: 4, gapX: 34, rowGapY: 32 },
+    { key: 'core_switch', label: '核心層交換器（Core Switches）', color: '#1d4ed8', items: nodes.filter(n => n.device_role === 'core_switch'), w: 256, h: 86, maxCols: 4, gapX: 34, rowGapY: 34 },
+    { key: 'access_switch', label: '接入層交換器（Access Switches · 含 VLAN 與 Hub 偵測）', color: '#0f766e', items: nodes.filter(n => n.device_role === 'access_switch'), w: 214, h: 96, maxCols: 5, gapX: 30, rowGapY: 42 },
+    { key: 'wireless_ap', label: '無線基地台（Wireless AP · 依 LLDP 連接交換器）', color: '#0369a1', items: nodes.filter(n => n.device_role === 'wireless_ap'), w: 152, h: 64, maxCols: 7, gapX: 22, rowGapY: 30 },
+    { key: 'server', label: '伺服器與監控主機（Servers & Hosts）', color: '#475569', items: nodes.filter(n => n.device_role === 'server' || !knownRoles.has(n.device_role)), w: 204, h: 60, maxCols: 5, gapX: 26, rowGapY: 28 },
   ].filter(t => t.items.length > 0);
 
-  // 先計算所需畫布寬度（確保同列節點永遠不重疊）
-  const padX = 44;
-  let canvasW = 1180;
+  const padX = 52;
+  let canvasW = 1220;
   tierDefs.forEach(t => {
     const cols = Math.min(t.maxCols, t.items.length);
     const neededW = cols * t.w + Math.max(0, cols - 1) * t.gapX + padX * 2;
@@ -868,12 +930,12 @@ function renderTopologyView() {
   });
 
   const pos = {};
+  const nodeBoxes = [];
   const tierHeaders = [];
   let curY = 26;
-  const tierGapY = 64;
+  const tierGapY = 98; // 充裕層距，確保連線埠號標籤與同列 Trunk 弧線完全不遮擋卡片
 
   tierDefs.forEach((tier, tIdx) => {
-    // 依父節點 X 座標排序，讓連線更垂直整齊
     const sorted = [...tier.items].sort((a, b) => {
       const pa = pos[effectiveParent[a.id]];
       const pb = pos[effectiveParent[b.id]];
@@ -887,7 +949,7 @@ function renderTopologyView() {
     });
 
     tierHeaders.push({ y: curY + 12, label: `${tier.label}（${sorted.length}）`, color: tier.color });
-    curY += 24;
+    curY += 28;
 
     const cols = Math.min(tier.maxCols, sorted.length);
     const rowsCount = Math.ceil(sorted.length / cols);
@@ -898,19 +960,74 @@ function renderTopologyView() {
       const cy = curY + tier.h / 2;
       slice.forEach((n, ci) => {
         const cx = Math.round(startX + tier.w / 2 + ci * (tier.w + tier.gapX));
-        pos[n.id] = { x: cx, y: Math.round(cy), w: tier.w, h: tier.h, rowKey: `${tier.key}-${r}` };
+        const pObj = { x: cx, y: Math.round(cy), w: tier.w, h: tier.h, rowKey: `${tier.key}-${r}` };
+        pos[n.id] = pObj;
+        nodeBoxes.push({ l: cx - tier.w / 2 - 4, r: cx + tier.w / 2 + 4, t: pObj.y - tier.h / 2 - 4, b: pObj.y + tier.h / 2 + 4 });
       });
       curY += tier.h + (r < rowsCount - 1 ? tier.rowGapY : 0);
     }
     if (tIdx < tierDefs.length - 1) curY += tierGapY;
   });
 
-  const canvasH = Math.max(460, curY + 34);
+  const canvasH = Math.max(520, curY + 42);
   svg.setAttribute('viewBox', `0 0 ${canvasW} ${canvasH}`);
-  svg.style.minWidth = `${Math.min(canvasW, 1360)}px`;
+  svg.style.minWidth = `${Math.min(canvasW, 1400)}px`;
 
-  // 繪製平滑連線（父節點下緣 -> 子節點上緣；同列串聯採上方弧線，絕不穿過其他卡片）
+  // 判斷目前篩選條件下，節點與連線是否需要高亮
+  const activeFilter = state.topoFilter || 'all';
+  const filterVlan = activeFilter.startsWith('vlan:') ? Number(activeFilter.slice(5)) : null;
+  const filterLink = activeFilter.startsWith('link:') ? activeFilter.slice(5) : null;
+  const filterHub = activeFilter === 'role:hub';
+  const nodeById = Object.fromEntries(nodes.map(n => [n.id, n]));
+
+  const isEdgeHighlighted = (e) => {
+    if (activeFilter === 'all') return true;
+    if (filterVlan !== null) {
+      const eVlans = e.vlans || [];
+      const srcV = nodeById[e.source]?.active_vlans || [];
+      const tgtV = nodeById[e.target]?.active_vlans || [];
+      return eVlans.includes(filterVlan) || (srcV.includes(filterVlan) && tgtV.includes(filterVlan));
+    }
+    if (filterLink) return (e.link_type || (e.inferred ? 'inferred' : 'uplink')) === filterLink;
+    if (filterHub) return false;
+    return true;
+  };
+  const isNodeHighlighted = (n) => {
+    if (activeFilter === 'all') return true;
+    if (filterVlan !== null) return (n.active_vlans || []).includes(filterVlan);
+    if (filterHub) return (n.hub_ports_count || 0) > 0;
+    if (filterLink) return edges.some(e => (e.source === n.id || e.target === n.id) && isEdgeHighlighted(e));
+    return true;
+  };
+
+  // 避障式連線標籤定位器：優先在層間走廊與連線兩端尋找完全不與卡片或其他標籤重疊的座標
+  const placedLabels = [];
+  const boxesOverlap = (a, b) => !(a.r <= b.l || b.r <= a.l || a.b <= b.t || b.b <= a.t);
+  const placeLabelFree = (anchors, bw, bh) => {
+    const offsets = [
+      [0, 0], [0, -19], [0, 19], [-42, 0], [42, 0],
+      [-42, -19], [42, -19], [-42, 19], [42, 19],
+      [0, -38], [0, 38], [-84, 0], [84, 0],
+      [-84, -19], [84, -19], [-84, 19], [84, 19],
+      [-126, 0], [126, 0], [0, -56], [0, 56],
+    ];
+    for (const [ax, ay] of anchors) {
+      for (const [dx, dy] of offsets) {
+        const cx = Math.max(bw / 2 + 8, Math.min(canvasW - bw / 2 - 8, ax + dx));
+        const cy = Math.max(bh / 2 + 8, Math.min(canvasH - bh / 2 - 8, ay + dy));
+        const box = { l: cx - bw / 2 - 2, r: cx + bw / 2 + 2, t: cy - bh / 2 - 2, b: cy + bh / 2 + 2 };
+        if (!nodeBoxes.some(nb => boxesOverlap(box, nb)) && !placedLabels.some(lb => boxesOverlap(box, lb))) {
+          placedLabels.push(box);
+          return { x: cx, y: cy };
+        }
+      }
+    }
+    return null; // 寧可省略標籤（滑鼠懸停仍顯示完整 tooltip），也絕不覆蓋設備卡片或其他標籤
+  };
+
+  // 繪製連線（Uplink=藍 / Trunk=紫 / AP=青綠 / Server=灰藍 / Inferred=虛線灰）
   let edgesHtml = '';
+  let edgeLabelsHtml = '';
   edges.forEach((e, idx) => {
     const p1 = pos[e.source];
     const p2 = pos[e.target];
@@ -918,32 +1035,38 @@ function renderTopologyView() {
     const isImpacted = impactedSet.has(e.target);
     const isDown = e.status === 'down' || isImpacted;
     const isInferred = Boolean(e.inferred);
-    const color = isDown ? '#dc2626' : e.congested ? '#d97706' : isInferred ? '#64748b' : '#3b82f6';
+    const ltype = e.link_type || (isInferred ? 'inferred' : 'uplink');
+    const hi = isEdgeHighlighted(e);
+
+    let color = '#2563eb'; // Uplink 藍
+    if (ltype === 'trunk') color = '#7c3aed'; // Trunk 紫
+    else if (ltype === 'ap') color = '#0d9488'; // AP 青綠
+    else if (ltype === 'server') color = '#475569';
+    else if (isInferred) color = '#94a3b8';
+    if (filterVlan !== null && hi) color = getVlanColor(filterVlan).chip;
+    if (e.congested) color = '#d97706';
+    if (isDown) color = '#dc2626';
+
     const dash = isDown ? '6 4' : isInferred ? '4 3' : '';
-    const strokeW = e.speed === '10G' ? 2.4 : isInferred ? 1.5 : 1.8;
+    const strokeW = (filterVlan !== null && hi) ? 3.0 : (ltype === 'trunk' || e.speed === '10G' ? 2.4 : isInferred ? 1.4 : 1.9);
+    const op = hi ? (isInferred ? '0.68' : '0.9') : '0.14';
 
     let pathD = '';
-    let mx = 0;
-    let my = 0;
+    let labelAnchors = [];
     if (Math.abs(p1.y - p2.y) < 12) {
-      // 同列設備連線：相鄰時水平側邊連接，跨節點時採上方微弧線
-      const dist = Math.abs(p2.x - p1.x);
-      const adjacent = dist <= Math.max(p1.w, p2.w) + 40;
-      if (adjacent) {
-        const left = p1.x < p2.x ? p1 : p2;
-        const right = p1.x < p2.x ? p2 : p1;
-        const x1 = left.x + left.w / 2;
-        const x2 = right.x - right.w / 2;
-        pathD = `M ${x1} ${left.y} L ${x2} ${right.y}`;
-        mx = (x1 + x2) / 2;
-        my = left.y - 12;
-      } else {
-        const yTop = p1.y - p1.h / 2;
-        const archY = yTop - 22 - (idx % 3) * 8;
-        pathD = `M ${p1.x} ${yTop} Q ${(p1.x + p2.x) / 2} ${archY} ${p2.x} ${yTop}`;
-        mx = (p1.x + p2.x) / 2;
-        my = archY + 6;
-      }
+      // 同列設備互連（例如 Access Switch 之間 LLDP Trunk）：上方清楚弧線，絕不穿過卡片
+      const yTop = p1.y - p1.h / 2;
+      const archLift = 30 + (idx % 3) * 16;
+      const archY = Math.max(20, yTop - archLift);
+      pathD = `M ${p1.x} ${yTop} Q ${(p1.x + p2.x) / 2} ${archY} ${p2.x} ${yTop}`;
+      const midX = (p1.x + p2.x) / 2;
+      const apexY = (yTop + archY) / 2 - 4;
+      labelAnchors = [
+        [midX, apexY],
+        [midX, yTop - 16],
+        [p1.x + (p2.x - p1.x) * 0.25, apexY],
+        [p1.x + (p2.x - p1.x) * 0.75, apexY],
+      ];
     } else {
       const upper = p1.y < p2.y ? p1 : p2;
       const lower = p1.y < p2.y ? p2 : p1;
@@ -953,28 +1076,75 @@ function renderTopologyView() {
       const y2 = lower.y - lower.h / 2;
       const midY = y1 + (y2 - y1) * 0.5;
       pathD = `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
-      mx = x1 + (x2 - x1) * 0.5;
-      my = midY;
+      // 優先放在目標設備正上方走廊（最容易對應到該台設備），其次中段與上端走廊
+      labelAnchors = [
+        [x2, y2 - 16],
+        [x2, y2 - 36],
+        [(x1 + x2) / 2, midY],
+        [x1, y1 + 16],
+      ];
     }
 
-    edgesHtml += `<path d="${pathD}" fill="none" stroke="${color}" stroke-width="${strokeW}" stroke-dasharray="${dash}" opacity="${isInferred ? '0.72' : '0.86'}"/>`;
+    const spShort = e.source_port ? String(e.source_port).split(',')[0].trim() : '';
+    const tpShort = e.target_port ? String(e.target_port).split(',')[0].trim() : '';
+    const tooltipTxt = `${e.source}${spShort ? ':' + spShort : ''} ↔ ${e.target}${tpShort ? ':' + tpShort : ''} · ${ltype.toUpperCase()}${e.vlans?.length ? ' · VLAN ' + e.vlans.join(',') : ''}`;
+    edgesHtml += `<path d="${pathD}" fill="none" stroke="${color}" stroke-width="${strokeW}" stroke-dasharray="${dash}" opacity="${op}"><title>${esc(tooltipTxt)}</title></path>`;
 
-    if (e.congested || (e.speed === '10G' && !isInferred && e.utilization_pct > 0)) {
-      const label = e.congested ? `${e.utilization_pct}% · 丟包${e.packet_loss_pct}%` : `${e.utilization_pct}%`;
-      const bw = e.congested ? 96 : 44;
-      edgesHtml += `
-        <rect x="${mx - bw / 2}" y="${my - 8}" width="${bw}" height="16" rx="4" fill="${e.congested ? '#fef3c7' : '#ffffff'}" stroke="${e.congested ? '#f59e0b' : '#cbd5e1'}"/>
-        <text x="${mx}" y="${my + 3}" text-anchor="middle" font-size="9.5" font-family="monospace" font-weight="700" fill="${e.congested ? '#b45309' : '#475569'}">${label}</text>
-      `;
-    } else if (e.source_port && !isInferred) {
-      const pLbl = String(e.source_port).split(',')[0].trim();
-      const bw = Math.max(42, pLbl.length * 6 + 10);
-      edgesHtml += `
-        <rect x="${mx - bw / 2}" y="${my - 8}" width="${bw}" height="15" rx="3.5" fill="#ffffff" stroke="#cbd5e1"/>
-        <text x="${mx}" y="${my + 2.5}" text-anchor="middle" font-size="9" font-family="monospace" fill="#475569">${esc(pLbl)}</text>
-      `;
+    // 建立精簡且不重疊的埠位 / Trunk / 負載標籤
+    let lbl = '';
+    let lblBg = '#ffffff';
+    let lblBorder = color;
+    let lblText = color;
+    if (e.congested) {
+      lbl = `${e.utilization_pct}%·丟包${e.packet_loss_pct}%`;
+      lblBg = '#fef3c7'; lblBorder = '#f59e0b'; lblText = '#b45309';
+    } else if (!isInferred && (spShort || tpShort)) {
+      const prefix = ltype === 'trunk' ? '⇄ ' : ltype === 'uplink' ? '⬆ ' : '';
+      if (spShort && tpShort && ltype !== 'ap') lbl = `${prefix}${spShort}↔${tpShort}`;
+      else if (ltype === 'ap' && spShort) lbl = `${spShort}${e.vlans?.[0] ? `·V${e.vlans[0]}` : ''}`;
+      else lbl = `${prefix}${spShort || tpShort}`;
+      if (ltype === 'trunk') { lblBg = '#f5f3ff'; lblBorder = '#8b5cf6'; lblText = '#5b21b6'; }
+      else if (ltype === 'uplink') { lblBg = '#eff6ff'; lblBorder = '#3b82f6'; lblText = '#1d4ed8'; }
+      else if (ltype === 'ap') { lblBg = '#f0fdfa'; lblBorder = '#14b8a6'; lblText = '#0f766e'; }
+    }
+    if (lbl && hi) {
+      const bw = Math.max(48, lbl.length * 5.8 + 12);
+      const bh = 16;
+      const lp = placeLabelFree(labelAnchors, bw, bh);
+      if (lp) {
+        edgeLabelsHtml += `
+          <g opacity="${hi ? '0.96' : '0.15'}">
+            <rect x="${lp.x - bw / 2}" y="${lp.y - bh / 2}" width="${bw}" height="${bh}" rx="4" fill="${lblBg}" stroke="${lblBorder}" stroke-width="1"/>
+            <text x="${lp.x}" y="${lp.y + 3}" text-anchor="middle" font-size="8.8" font-family="monospace" font-weight="700" fill="${lblText}">${esc(lbl)}</text>
+          </g>
+        `;
+      }
     }
   });
+
+  // 輔助繪製交換器卡片內的 VLAN 色彩小標籤（方便跨交換器一眼辨識共用 VLAN）
+  const renderVlanMiniPills = (vlans, startX, startY, maxW) => {
+    if (!vlans || !vlans.length) return '';
+    let html = '';
+    let cx = startX;
+    const shown = vlans.slice(0, 5);
+    shown.forEach(v => {
+      const vc = getVlanColor(v);
+      const txt = `V${v}`;
+      const pw = txt.length * 5.6 + 8;
+      if (cx + pw > startX + maxW) return;
+      const isAct = filterVlan === v;
+      html += `
+        <rect x="${cx}" y="${startY}" width="${pw}" height="14" rx="3.5" fill="${vc.chip}" stroke="${isAct ? '#0f172a' : 'none'}" stroke-width="${isAct ? 1.5 : 0}"/>
+        <text x="${cx + pw / 2}" y="${startY + 10}" text-anchor="middle" font-size="8.2" font-family="monospace" font-weight="700" fill="#ffffff">${txt}</text>
+      `;
+      cx += pw + 3;
+    });
+    if (vlans.length > shown.length && cx + 22 <= startX + maxW) {
+      html += `<text x="${cx + 2}" y="${startY + 10}" font-size="8.2" font-family="monospace" fill="#64748b">+${vlans.length - shown.length}</text>`;
+    }
+    return html;
+  };
 
   let nodesHtml = '';
   nodes.forEach(n => {
@@ -984,6 +1154,7 @@ function renderTopologyView() {
     const isImpacted = impactedSet.has(n.id);
     const isDown = n.device_status === 'down';
     const isWarn = n.device_status === 'degraded' || n.anomalies > 0;
+    const hi = isNodeHighlighted(n);
 
     let fill = '#ffffff';
     let stroke = '#94a3b8';
@@ -991,49 +1162,68 @@ function renderTopologyView() {
     if (n.device_role === 'firewall') { fill = '#fffbeb'; stroke = '#d97706'; }
     else if (n.device_role === 'core_switch') { fill = '#eff6ff'; stroke = '#1d4ed8'; }
     else if (n.device_role === 'access_switch') { fill = '#ffffff'; stroke = '#0f766e'; }
-    else if (n.device_role === 'wireless_ap') { fill = '#f0f9ff'; stroke = '#0284c7'; }
+    else if (n.device_role === 'wireless_ap') { fill = '#f0fdfa'; stroke = '#0d9488'; }
     else if (n.device_role === 'server') { fill = '#f8fafc'; stroke = '#475569'; }
+    if (filterVlan !== null && hi) stroke = getVlanColor(filterVlan).chip;
+    if (filterHub && hi) { fill = '#fff7ed'; stroke = '#ea580c'; }
     if (isDown || isImpacted) { fill = '#fee2e2'; stroke = '#dc2626'; titleColor = '#991b1b'; }
 
     const x = p.x - p.w / 2;
     const y = p.y - p.h / 2;
     const dotColor = isDown ? '#dc2626' : isWarn ? '#d97706' : '#16a34a';
+    const opAttr = hi ? '' : 'opacity="0.22"';
 
     if (n.device_role === 'wireless_ap') {
+      const apVlan = (n.active_vlans && n.active_vlans[0]) || null;
       nodesHtml += `
-        <g class="topo-node" data-dev="${esc(n.id)}">
-          <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="8" fill="${fill}" stroke="${isSel ? '#0f172a' : stroke}" stroke-width="${isSel ? 2.6 : 1.5}"/>
+        <g class="topo-node" data-dev="${esc(n.id)}" ${opAttr}>
+          <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="8" fill="${fill}" stroke="${isSel ? '#0f172a' : stroke}" stroke-width="${isSel ? 2.6 : 1.6}"/>
           <circle cx="${x + 12}" cy="${y + 16}" r="3.8" fill="${dotColor}"/>
-          <text x="${x + 22}" y="${y + 19}" font-size="10.2" font-family="monospace" font-weight="800" fill="${titleColor}">${esc(n.id.slice(0, 14))}</text>
+          <text x="${x + 22}" y="${y + 19}" font-size="10.2" font-family="monospace" font-weight="800" fill="${titleColor}">${esc(n.id.slice(0, 15))}</text>
           <text x="${x + 11}" y="${y + 35}" font-size="9.2" font-family="monospace" fill="#334155">${esc(n.mgmt_ip || '—')}</text>
-          <text x="${x + 11}" y="${y + 49}" font-size="9" fill="#0369a1">${esc(n.parent_port ? `Port ${n.parent_port}` : (n.floor || 'Wi-Fi AP'))}</text>
+          <text x="${x + 11}" y="${y + 51}" font-size="8.8" font-family="monospace" fill="#0f766e">${esc(n.parent_port ? `Port ${n.parent_port}` : (n.floor || 'Wi-Fi AP'))}${apVlan ? ` · V${apVlan}` : ''}</text>
         </g>
       `;
     } else if (n.device_role === 'server') {
       const osShort = String(n.os_version || n.model || '').slice(0, 22);
       nodesHtml += `
-        <g class="topo-node" data-dev="${esc(n.id)}">
+        <g class="topo-node" data-dev="${esc(n.id)}" ${opAttr}>
           <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="8" fill="${fill}" stroke="${isSel ? '#0f172a' : stroke}" stroke-width="${isSel ? 2.6 : 1.5}"/>
           <circle cx="${x + 12}" cy="${y + 17}" r="4" fill="${dotColor}"/>
           <text x="${x + 22}" y="${y + 21}" font-size="10.5" font-family="monospace" font-weight="700" fill="${titleColor}">${esc(n.id.slice(0, 18))}</text>
           <text x="${x + 12}" y="${y + 37}" font-size="9.5" font-family="monospace" fill="#475569">${esc(n.mgmt_ip || '—')}</text>
-          <text x="${x + 12}" y="${y + 49}" font-size="9" fill="#64748b">${esc(osShort)}</text>
+          <text x="${x + 12}" y="${y + 51}" font-size="9" fill="#64748b">${esc(osShort)}</text>
         </g>
       `;
     } else if (n.device_role === 'access_switch') {
+      const hubBadge = n.hub_ports_count
+        ? `<rect x="${x + p.w - 48}" y="${y + 6}" width="42" height="16" rx="4" fill="#ffedd5" stroke="#ea580c"/><text x="${x + p.w - 27}" y="${y + 17}" text-anchor="middle" font-size="8.6" font-weight="700" fill="#c2410c">⑂H×${n.hub_ports_count}</text>`
+        : (n.anomalies ? `<rect x="${x + p.w - 30}" y="${y + 6}" width="24" height="16" rx="4" fill="#fef3c7" stroke="#f59e0b"/><text x="${x + p.w - 18}" y="${y + 17}" text-anchor="middle" font-size="9" font-weight="700" fill="#b45309">⚠${n.anomalies}</text>` : '');
       nodesHtml += `
-        <g class="topo-node" data-dev="${esc(n.id)}">
-          <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="9" fill="${fill}" stroke="${isSel ? '#0f172a' : stroke}" stroke-width="${isSel ? 3 : 1.8}"/>
-          <circle cx="${x + 13}" cy="${y + 18}" r="4.3" fill="${dotColor}"/>
-          <text x="${x + 23}" y="${y + 22}" font-size="11" font-family="monospace" font-weight="800" fill="${titleColor}">${esc(n.id.slice(0, 17))}</text>
-          ${n.anomalies ? `<rect x="${x + p.w - 30}" y="${y + 7}" width="24" height="16" rx="4" fill="#fef3c7" stroke="#f59e0b"/><text x="${x + p.w - 18}" y="${y + 18}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#b45309">⚠${n.anomalies}</text>` : ''}
-          <text x="${x + 11}" y="${y + 41}" font-size="9.8" font-family="monospace" fill="#334155">${esc(n.mgmt_ip || '—')} · ${esc(n.floor || '—')}</text>
-          <text x="${x + 11}" y="${y + 59}" font-size="9.5" font-family="monospace" fill="#64748b">UP ${n.ports_up}/${n.ports_total} · PoE ${n.poe_watts}W</text>
+        <g class="topo-node" data-dev="${esc(n.id)}" ${opAttr}>
+          <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="9" fill="${fill}" stroke="${isSel ? '#0f172a' : stroke}" stroke-width="${isSel ? 3 : 1.9}"/>
+          <circle cx="${x + 13}" cy="${y + 17}" r="4.3" fill="${dotColor}"/>
+          <text x="${x + 23}" y="${y + 21}" font-size="11" font-family="monospace" font-weight="800" fill="${titleColor}">${esc(n.id.slice(0, 16))}</text>
+          ${hubBadge}
+          <text x="${x + 11}" y="${y + 39}" font-size="9.6" font-family="monospace" fill="#334155">${esc(n.mgmt_ip || '—')} · ${esc(n.floor || '—')}</text>
+          <text x="${x + 11}" y="${y + 55}" font-size="9.2" font-family="monospace" fill="#64748b">UP ${n.ports_up}/${n.ports_total} · PoE ${n.poe_watts}W${n.ap_ports_count ? ` · AP×${n.ap_ports_count}` : ''}</text>
+          ${renderVlanMiniPills(n.active_vlans, x + 10, y + 68, p.w - 20)}
+        </g>
+      `;
+    } else if (n.device_role === 'core_switch') {
+      nodesHtml += `
+        <g class="topo-node" data-dev="${esc(n.id)}" ${opAttr}>
+          <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="9" fill="${fill}" stroke="${isSel ? '#0f172a' : stroke}" stroke-width="${isSel ? 3 : 2}"/>
+          <circle cx="${x + 14}" cy="${y + 18}" r="4.5" fill="${dotColor}"/>
+          <text x="${x + 26}" y="${y + 22}" font-size="11.5" font-family="monospace" font-weight="800" fill="${titleColor}">${esc(n.id.slice(0, 20))}</text>
+          <text x="${x + 14}" y="${y + 39}" font-size="9.8" font-family="monospace" fill="#334155">${esc(n.mgmt_ip)} · ${esc(n.idf_room || n.floor || '—')}</text>
+          <text x="${x + 14}" y="${y + 54}" font-size="9.2" font-family="monospace" fill="#64748b">${esc(String(n.model || '').slice(0, 28))}</text>
+          ${renderVlanMiniPills(n.active_vlans, x + 12, y + 63, p.w - 24)}
         </g>
       `;
     } else {
       nodesHtml += `
-        <g class="topo-node" data-dev="${esc(n.id)}">
+        <g class="topo-node" data-dev="${esc(n.id)}" ${opAttr}>
           <rect x="${x}" y="${y}" width="${p.w}" height="${p.h}" rx="9" fill="${fill}" stroke="${isSel ? '#0f172a' : stroke}" stroke-width="${isSel ? 3 : 1.8}"/>
           <circle cx="${x + 14}" cy="${y + 19}" r="4.5" fill="${dotColor}"/>
           <text x="${x + 26}" y="${y + 23}" font-size="11.5" font-family="monospace" font-weight="800" fill="${titleColor}">${esc(n.id.slice(0, 20))}</text>
@@ -1049,6 +1239,7 @@ function renderTopologyView() {
     ${headersHtml}
     ${edgesHtml}
     ${nodesHtml}
+    ${edgeLabelsHtml}
   `;
 
   svg.querySelectorAll('.topo-node').forEach(el => {
@@ -1171,36 +1362,171 @@ async function renderChassisAndRacksView() {
   const groups = [];
   for (let i = 0; i < mainPorts.length; i += 12) groups.push(mainPorts.slice(i, i + 12));
 
-  const portCls = (p) => {
-    if (p.quarantined || p.port_status === 'admin-down') return 'p-blocked';
-    if (p.anomaly_flag) return 'p-anomaly';
-    if (p.port_status === 'up' && p.port_role === 'ap') return 'p-ap-up';
-    if (p.port_status === 'up' && ['uplink', 'trunk', 'server'].includes(p.port_role)) return 'p-uplink-up';
-    if (p.port_status === 'up') return 'p-up';
-    if (p.seat_id) return 'p-down-patched';
-    return '';
+  const isHubPort = (p) => {
+    if (p.port_status !== 'up') return false;
+    if (p.port_role === 'hub') return true;
+    const isPhone = String(p.lldp_device_type || '').toLowerCase().includes('phone');
+    return p.port_role === 'access' && !isPhone && Number(p.mac_count || 0) >= 2;
   };
 
-  const renderCell = (p) => `
-    <button class="port-cell ${portCls(p)} ${state.selectedPortInfo && state.selectedPortInfo.switch_id === p.switch_id && state.selectedPortInfo.switch_port === p.switch_port ? 'active-port' : ''}"
-      data-port="${esc(p.switch_port)}" title="${esc(p.switch_port)} · ${esc(p.port_description || '')} · ${esc(p.emp_name || p.lldp_neighbor || p.port_status)}">
-      <span class="port-led"></span>
-      <span>${p.port_num}</span>
-    </button>
-  `;
+  const portVlans = (p) => {
+    const raw = Array.isArray(p.vlans_list) && p.vlans_list.length
+      ? p.vlans_list
+      : (p.vlan ? [p.vlan] : []);
+    return Array.from(new Set(raw.map(Number).filter(v => Number.isFinite(v) && v > 0))).sort((a, b) => a - b);
+  };
+
+  const activeFilter = state.chassisVlanFilter || 'all';
+  const matchesFilter = (p) => {
+    if (activeFilter === 'all') return true;
+    if (activeFilter === 'role:uplink') return p.port_status === 'up' && p.port_role === 'uplink';
+    if (activeFilter === 'role:trunk') return p.port_status === 'up' && p.port_role === 'trunk';
+    if (activeFilter === 'role:hub') return isHubPort(p);
+    if (activeFilter === 'role:ap') return p.port_status === 'up' && p.port_role === 'ap';
+    if (activeFilter.startsWith('vlan:')) {
+      const targetVlan = Number(activeFilter.slice(5));
+      return p.port_status === 'up' && portVlans(p).includes(targetVlan);
+    }
+    return true;
+  };
+
+  // 統計全交換器 VLAN 分佈（便於跨 Switch 對照相同 VLAN 所在埠位）
+  const vlanCrossSwitch = new Map();
+  switches.forEach(sw => {
+    const swData = state.switchPortsCache[sw.switch_id];
+    const swPorts = swData ? swData.ports || [] : [];
+    const perSwCount = new Map();
+    swPorts.forEach(p => {
+      if (p.port_status !== 'up') return;
+      portVlans(p).forEach(v => {
+        perSwCount.set(v, (perSwCount.get(v) || 0) + 1);
+      });
+    });
+    perSwCount.forEach((cnt, v) => {
+      if (!vlanCrossSwitch.has(v)) vlanCrossSwitch.set(v, { total: 0, current: 0, switches: [] });
+      const entry = vlanCrossSwitch.get(v);
+      entry.total += cnt;
+      if (sw.switch_id === device.switch_id) entry.current = cnt;
+      entry.switches.push({ switch_id: sw.switch_id, floor: sw.floor || '', count: cnt });
+    });
+  });
+  const sortedVlans = Array.from(vlanCrossSwitch.keys()).sort((a, b) => a - b);
+
+  const roleCounts = {
+    uplink: ports.filter(p => p.port_status === 'up' && p.port_role === 'uplink').length,
+    trunk: ports.filter(p => p.port_status === 'up' && p.port_role === 'trunk').length,
+    hub: ports.filter(isHubPort).length,
+    ap: ports.filter(p => p.port_status === 'up' && p.port_role === 'ap').length,
+  };
+
+  const roleBadgeMeta = (p) => {
+    if (p.quarantined || p.port_status === 'admin-down') return { cls: 'p-blocked', tag: 'BLK', label: '停用 / 隔離', style: '', led: '' };
+    if (p.anomaly_flag) return { cls: 'p-anomaly', tag: '!', label: '異常 / 非法裝置', style: '', led: '' };
+    if (p.port_status === 'up') {
+      if (p.port_role === 'uplink') return { cls: 'p-uplink-up', tag: '⬆', label: 'Uplink 上行埠', style: '', led: '' };
+      if (p.port_role === 'trunk') return { cls: 'p-trunk-up', tag: '⇄', label: 'Trunk 幹道埠', style: '', led: '' };
+      if (isHubPort(p)) return { cls: 'p-hub-up', tag: `⑂${Math.max(2, Number(p.mac_count || 2))}`, label: `疑似下接 Hub (${p.mac_count || 2} MAC)`, style: '', led: '' };
+      if (p.port_role === 'ap') return { cls: 'p-ap-up', tag: 'AP', label: '無線 AP 埠', style: '', led: '' };
+      if (p.port_role === 'server') return { cls: 'p-server-up', tag: 'SRV', label: '伺服器埠', style: '', led: '' };
+      const vc = getVlanColor(p.vlan);
+      return {
+        cls: 'p-up',
+        tag: p.vlan ? `V${p.vlan}` : 'UP',
+        label: `Access 終端埠 (VLAN ${p.vlan || '—'})`,
+        style: `background:${vc.bg};border-color:${vc.border};color:${vc.text};`,
+        led: `background:${vc.border};`,
+      };
+    }
+    if (p.seat_id) return { cls: 'p-down-patched', tag: '—', label: '已跳接離線', style: '', led: '' };
+    return { cls: '', tag: '', label: '閒置空埠', style: '', led: '' };
+  };
+
+  const renderCell = (p) => {
+    const meta = roleBadgeMeta(p);
+    const isSel = state.selectedPortInfo && state.selectedPortInfo.switch_id === p.switch_id && state.selectedPortInfo.switch_port === p.switch_port;
+    const matched = matchesFilter(p);
+    const filterCls = activeFilter === 'all' ? '' : (matched ? 'vlan-focus' : 'vlan-dim');
+    const vList = portVlans(p);
+    const vlanText = vList.length ? `VLAN ${vList.join(',')}` : '無 VLAN';
+    const lldpText = p.lldp_neighbor ? ` · LLDP: ${p.lldp_neighbor}${p.lldp_remote_port ? ' (' + p.lldp_remote_port + ')' : ''}` : '';
+    const macText = Number(p.mac_count || 0) >= 2 ? ` · ${p.mac_count} MAC` : '';
+    const tip = `${p.switch_port} · ${meta.label} · ${vlanText}${macText}${lldpText} · ${p.emp_name || p.port_description || p.port_status}`;
+    return `
+      <button class="port-cell ${meta.cls} ${filterCls} ${isSel ? 'active-port' : ''}"
+        style="${meta.style}" data-port="${esc(p.switch_port)}" title="${esc(tip)}">
+        <span class="port-led" style="${meta.led}"></span>
+        <span>${p.port_num}</span>
+        <span class="port-tag">${esc(meta.tag)}</span>
+      </button>
+    `;
+  };
 
   const sel = state.selectedPortInfo && state.selectedPortInfo.switch_id === device.switch_id
     ? state.selectedPortInfo
     : ports.find(p => p.port_status === 'up') || ports[0];
 
+  const selMeta = sel ? roleBadgeMeta(sel) : null;
+  const selVlans = sel ? portVlans(sel) : [];
+  const activeVlanNum = activeFilter.startsWith('vlan:') ? Number(activeFilter.slice(5)) : null;
+  const activeVlanCross = activeVlanNum && vlanCrossSwitch.has(activeVlanNum) ? vlanCrossSwitch.get(activeVlanNum) : null;
+
   container.innerHTML = `
     <div style="display:flex;flex-wrap:wrap;gap:6px;">
-      ${switches.map(d => `
-        <button class="btn btn-sm ${d.switch_id === state.selectedSwitchId ? 'btn-primary' : ''}" data-sw="${esc(d.switch_id)}">
-          ${esc(d.switch_id)} (${esc(d.floor || '')}) · UP ${d.stats.ports_up}/${d.stats.total_ports}
-          ${d.stats.ports_anomaly ? `<span class="dot dot-anomaly"></span>` : ''}
-        </button>
-      `).join('')}
+      ${switches.map(d => {
+        const swData = state.switchPortsCache[d.switch_id];
+        const swPorts = swData ? swData.ports || [] : [];
+        const swHubs = swPorts.filter(isHubPort).length;
+        const swHasActiveVlan = activeVlanNum ? swPorts.some(p => p.port_status === 'up' && portVlans(p).includes(activeVlanNum)) : false;
+        const vcHighlight = activeVlanNum ? getVlanColor(activeVlanNum) : null;
+        return `
+          <button class="btn btn-sm ${d.switch_id === state.selectedSwitchId ? 'btn-primary' : ''}"
+            style="${swHasActiveVlan && d.switch_id !== state.selectedSwitchId ? `border-color:${vcHighlight.chip};box-shadow:0 0 0 1px ${vcHighlight.chip};` : ''}"
+            data-sw="${esc(d.switch_id)}">
+            ${esc(d.switch_id)} (${esc(d.floor || '')}) · UP ${d.stats.ports_up}/${d.stats.total_ports}
+            ${swHubs ? `<span class="badge-count" style="background:#ffedd5;color:#9a3412;">⑂${swHubs}</span>` : ''}
+            ${d.stats.ports_anomaly ? `<span class="dot dot-anomaly"></span>` : ''}
+          </button>
+        `;
+      }).join('')}
+    </div>
+
+    <div class="vlan-filter-bar" style="border:1px solid var(--border);border-radius:8px;">
+      <span style="font-weight:700;color:var(--text-muted);">🎨 角色 / 跨 Switch VLAN 色彩篩選：</span>
+      <button class="vlan-pill ${activeFilter === 'all' ? 'active' : ''}" data-cfilter="all">全部埠位</button>
+      <button class="vlan-pill ${activeFilter === 'role:uplink' ? 'active' : ''}" data-cfilter="role:uplink" style="border-color:#0284c7;">
+        <span class="vlan-swatch" style="background:#0284c7;"></span>⬆ Uplink (${roleCounts.uplink})
+      </button>
+      <button class="vlan-pill ${activeFilter === 'role:trunk' ? 'active' : ''}" data-cfilter="role:trunk" style="border-color:#7c3aed;">
+        <span class="vlan-swatch" style="background:#7c3aed;"></span>⇄ Trunk (${roleCounts.trunk})
+      </button>
+      <button class="vlan-pill ${activeFilter === 'role:hub' ? 'active' : ''}" data-cfilter="role:hub" style="border-color:#ea580c;">
+        <span class="vlan-swatch" style="background:#ea580c;"></span>⑂ 疑似接 Hub (${roleCounts.hub})
+      </button>
+      <button class="vlan-pill ${activeFilter === 'role:ap' ? 'active' : ''}" data-cfilter="role:ap" style="border-color:#0d9488;">
+        <span class="vlan-swatch" style="background:#0d9488;"></span>📶 無線 AP (${roleCounts.ap})
+      </button>
+      ${sortedVlans.map(v => {
+        const vc = getVlanColor(v);
+        const info = vlanCrossSwitch.get(v);
+        const key = `vlan:${v}`;
+        return `
+          <button class="vlan-pill ${activeFilter === key ? 'active' : ''}" data-cfilter="${key}"
+            style="border-color:${vc.chip};background:${activeFilter === key ? vc.soft : '#fff'};"
+            title="全網共 ${info.total} 個埠位使用 VLAN ${v}（本機 ${info.current} 埠）">
+            <span class="vlan-swatch" style="background:${vc.chip};"></span>VLAN ${v} (${info.current}/${info.total})
+          </button>
+        `;
+      }).join('')}
+      ${activeVlanCross ? `
+        <div style="flex-basis:100%;margin-top:4px;padding-top:6px;border-top:1px dashed var(--border);display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11.5px;">
+          <strong style="color:${getVlanColor(activeVlanNum).chip};">🔎 跨交換器 VLAN ${activeVlanNum} 分佈：</strong>
+          ${activeVlanCross.switches.map(item => `
+            <button class="btn btn-sm ${item.switch_id === device.switch_id ? 'btn-primary' : ''}" data-sw-jump="${esc(item.switch_id)}" style="padding:2px 8px;font-size:11px;">
+              ${esc(item.switch_id)} (${esc(item.floor)})：${item.count} 埠
+            </button>
+          `).join('')}
+        </div>
+      ` : ''}
     </div>
 
     <div class="chassis-box">
@@ -1217,23 +1543,35 @@ async function renderChassisAndRacksView() {
         ${groups.map(grp => `<div class="port-group">${grp.map(renderCell).join('')}</div>`).join('')}
         ${uplinkPorts.length ? `<div class="port-group" style="border-color:#0284c7;">${uplinkPorts.map(renderCell).join('')}</div>` : ''}
       </div>
-      <div style="margin-top:8px;display:flex;justify-content:space-between;font-size:11px;color:#94a3b8;" class="mono">
-        <span>${isCore ? `Port 1/1/1~1/1/${device.port_count} : 核心下連與伺服器光纖埠` : `Port 1/1/1~1/1/${device.port_count} : 終端座位與無線 AP PoE+ 存取埠`}</span>
-        <span>${uplinkPorts.length ? `Uplink Ports : 高速上行光纖埠` : ''}</span>
+      <div style="margin-top:8px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;font-size:11px;color:#94a3b8;" class="mono">
+        <span>${isCore ? `Port 1/1/1~1/1/${device.port_count} : 核心下連與伺服器光纖埠` : `Port 1/1/1~1/1/${device.port_count} : 依 VLAN 著色存取埠 · 橘色 ⑂N 代表偵測多 MAC 疑似下接 Hub`}</span>
+        <span>${uplinkPorts.length ? `右側藍框 : Uplink (⬆) / Trunk (⇄) 高速光纖埠` : ''}</span>
       </div>
     </div>
 
     ${sel ? `
       <div style="padding:12px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface-alt);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;font-size:12.5px;">
-        <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;">
+        <div style="display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;">
           <strong class="mono" style="color:var(--primary);">${esc(sel.switch_id)} · ${esc(sel.switch_port)}</strong>
           <span class="status-chip ${sel.quarantined ? 'chip-blocked' : sel.anomaly_flag ? 'chip-anomaly' : sel.port_status === 'up' ? 'chip-normal' : 'chip-vacant'}">
             ${sel.port_status.toUpperCase()} · ${esc(sel.speed_mbps || 'auto')}
           </span>
+          <span class="status-chip" style="background:${isHubPort(sel) ? '#ffedd5;color:#9a3412' : sel.port_role === 'trunk' ? '#ede9fe;color:#5b21b6' : sel.port_role === 'uplink' ? '#e0f2fe;color:#0369a1' : sel.port_role === 'ap' ? '#ccfbf1;color:#0f766e' : '#e2e8f0;color:#334155'};">
+            ${esc(selMeta.label)}
+          </span>
           <span><strong>描述：</strong>${esc(sel.port_description || '—')}</span>
-          <span><strong>VLAN：</strong><span class="mono">${sel.vlan ?? '—'}</span></span>
+          <span style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;"><strong>VLAN：</strong>${
+            selVlans.length
+              ? selVlans.map(v => {
+                  const vc = getVlanColor(v);
+                  return `<span class="mono" style="padding:1px 6px;border-radius:999px;font-size:11px;font-weight:700;background:${vc.soft};color:${vc.bg};border:1px solid ${vc.chip};">V${v}</span>`;
+                }).join('')
+              : '<span class="mono">—</span>'
+          }</span>
+          <span><strong>MAC 數：</strong><span class="mono" style="${Number(sel.mac_count || 0) >= 2 && isHubPort(sel) ? 'color:#c2410c;font-weight:800;' : ''}">${sel.mac_count ?? (sel.mac_address ? 1 : 0)}${isHubPort(sel) ? '（疑似下接 Hub）' : ''}</span></span>
           <span><strong>IP：</strong><span class="mono">${esc(sel.ip_address || '—')}</span></span>
           <span><strong>MAC：</strong><span class="mono">${esc(sel.mac_address || '—')}</span></span>
+          ${sel.lldp_neighbor ? `<span><strong>LLDP 對端：</strong><span class="mono" style="color:var(--primary);">${esc(sel.lldp_neighbor)}${sel.lldp_remote_port ? ` (${esc(sel.lldp_remote_port)})` : ''}</span></span>` : ''}
           <span><strong>流量：</strong><span class="mono">${sel.rx_mbps}/${sel.tx_mbps}M (${sel.utilization_pct}%)</span></span>
           ${sel.seat_id ? `<span><strong>對應座位：</strong><strong style="color:var(--primary)">${esc(sel.floor)} ${esc(sel.seat_id)} (${esc(sel.emp_name || '空位')})</strong></span>` : ''}
         </div>
@@ -1253,6 +1591,22 @@ async function renderChassisAndRacksView() {
       state.selectedSwitchId = btn.dataset.sw;
       state.selectedPortInfo = null;
       if (!state.switchPortsCache[state.selectedSwitchId]) await loadSwitchPorts(state.selectedSwitchId);
+      renderChassisAndRacksView();
+    };
+  });
+
+  container.querySelectorAll('[data-sw-jump]').forEach(btn => {
+    btn.onclick = async () => {
+      state.selectedSwitchId = btn.dataset.swJump;
+      state.selectedPortInfo = null;
+      if (!state.switchPortsCache[state.selectedSwitchId]) await loadSwitchPorts(state.selectedSwitchId);
+      renderChassisAndRacksView();
+    };
+  });
+
+  container.querySelectorAll('[data-cfilter]').forEach(btn => {
+    btn.onclick = () => {
+      state.chassisVlanFilter = btn.dataset.cfilter;
       renderChassisAndRacksView();
     };
   });
@@ -1713,6 +2067,19 @@ function initEvents() {
   };
 
   document.getElementById('btnRefreshTopo').onclick = async () => { await loadAllData(); showToast('已更新 L2/L3 拓撲即時狀態'); };
+  const btnSyncLldpTopo = document.getElementById('btnSyncLldpTopo');
+  if (btnSyncLldpTopo) {
+    btnSyncLldpTopo.onclick = async () => {
+      try {
+        showToast('正在透過 show lldp neighbors / SNMP LLDP 同步交換器與 AP 拓撲連線...');
+        const res = await api('/api/topology/sync-lldp', { method: 'POST', body: JSON.stringify({ operator: 'it-admin' }) });
+        showToast(res.message || 'LLDP 拓撲連線同步完成');
+        await loadAllData();
+      } catch (err) {
+        showToast(`LLDP 同步失敗：${err.message}`);
+      }
+    };
+  }
 
   document.getElementById('toggleAutoBlock').onchange = async (e) => {
     const res = await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ auto_block_rogue: e.target.checked }) });

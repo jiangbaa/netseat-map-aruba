@@ -64,10 +64,64 @@ class NetmikoSwitchCollector(SwitchCollector):
             poe_out = conn.send_command("show power inline")
             return self._parse_cisco_ios(switch_id, intf_out, mac_out, lldp_out, poe_out)
 
+    def collect_lldp_neighbors(self, switch_id: str) -> list[dict[str, str]]:
+        """直接透過 SSH 執行 show lldp neighbor-info / show lldp neighbors 抓取實體 LLDP 鄰居表。"""
+        dev = self.inventory[switch_id]
+        vendor = dev.get("vendor", "aruba_aoscx")
+        with self._connect(switch_id) as conn:
+            if vendor == "aruba_aoscx":
+                out = conn.send_command("show lldp neighbor-info")
+                if "invalid" in out.lower():
+                    out = conn.send_command("show lldp info remote-device")
+                return self._parse_lldp_table_aruba(out)
+            out = conn.send_command("show lldp neighbors")
+            return self._parse_lldp_table_cisco(out)
+
+    @staticmethod
+    def _parse_lldp_table_aruba(lldp_out: str) -> list[dict[str, str]]:
+        """解析 Aruba AOS-CX (`show lldp neighbor-info`) 與 AOS-S (`show lldp info remote-device`) 輸出。"""
+        rows: list[dict[str, str]] = []
+        for line in lldp_out.splitlines():
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            loc = parts[0].strip()
+            if not re.match(r"^(\d+/\d+/\d+|\d+/\d+|\d{1,3}|[A-H]\d{1,2})$", loc, re.I):
+                continue
+            # AOS-CX: PORT | CHASSIS-ID | PORT-ID | TTL | SYS-NAME (or PORT | CHASSIS-ID | PORT-ID | PORT-DESC | SYS-NAME)
+            if len(parts) >= 5 and re.match(r"^[0-9a-fA-F:.\-]{12,17}$", parts[1]):
+                rem_port = parts[2]
+                sys_name = parts[-1]
+            elif len(parts) >= 4:
+                rem_port = parts[2] if "/" in parts[2] or re.match(r"^(Gi|Fa|Te|Tw|Eth|\d)", parts[2], re.I) else ""
+                sys_name = parts[-1]
+            else:
+                rem_port = ""
+                sys_name = parts[-1]
+            if sys_name and not sys_name.startswith("-"):
+                rows.append({"local_port": loc, "neighbor": sys_name, "remote_port": rem_port[:40]})
+        return rows
+
+    @staticmethod
+    def _parse_lldp_table_cisco(lldp_out: str) -> list[dict[str, str]]:
+        """解析標準 `show lldp neighbors` 輸出（DeviceID | LocalIntf | Holdtme | Capability | PortID）。"""
+        rows: list[dict[str, str]] = []
+        for line in lldp_out.splitlines():
+            parts = line.split()
+            if len(parts) >= 3 and re.match(r"^(Gi|Fa|Te|Tw|Eth|Et|Po)\S*\d", parts[1], re.I):
+                rows.append({
+                    "local_port": parts[1],
+                    "neighbor": parts[0],
+                    "remote_port": (parts[-1] if len(parts) >= 4 else "")[:40],
+                })
+        return rows
+
     def _parse_aruba_cx(
         self, switch_id: str, intf_out: str, mac_out: str, lldp_out: str, poe_out: str
     ) -> list[PortTelemetry]:
         mac_by_port: dict[str, tuple[str, int | None]] = {}
+        macs_by_port: dict[str, set[str]] = {}
+        vlans_by_port: dict[str, set[int]] = {}
         for line in mac_out.splitlines():
             m = MAC_RE.search(line)
             if not m:
@@ -77,13 +131,14 @@ class NetmikoSwitchCollector(SwitchCollector):
                 mac_norm = normalize_mac(m.group(1))
                 vlan = int(parts[1]) if parts[1].isdigit() else None
                 port = parts[-1]
-                mac_by_port[port] = (mac_norm, vlan)
+                macs_by_port.setdefault(port, set()).add(mac_norm)
+                if vlan is not None:
+                    vlans_by_port.setdefault(port, set()).add(vlan)
+                mac_by_port.setdefault(port, (mac_norm, vlan))
 
-        lldp_by_port: dict[str, str] = {}
-        for line in lldp_out.splitlines():
-            parts = line.split()
-            if len(parts) >= 4 and "/" in parts[0]:
-                lldp_by_port[parts[0]] = parts[-1]
+        lldp_by_port: dict[str, tuple[str, str]] = {}
+        for item in self._parse_lldp_table_aruba(lldp_out):
+            lldp_by_port[item["local_port"]] = (item["neighbor"], item["remote_port"])
 
         poe_by_port: dict[str, tuple[str, float]] = {}
         for line in poe_out.splitlines():
@@ -106,10 +161,22 @@ class NetmikoSwitchCollector(SwitchCollector):
             low_line = line.lower()
             is_admin_down = "admin" in low_line and "down" in low_line
             status = "admin-down" if is_admin_down else ("up" if "up" in low_line.split() else "down")
+            is_trunk_cfg = "trunk" in low_line
             mac_addr, vlan = mac_by_port.get(port, (None, None))
-            neighbor = lldp_by_port.get(port)
+            mac_count = len(macs_by_port.get(port, set())) or (1 if mac_addr else 0)
+            vlans_seen = vlans_by_port.get(port, set())
+            tagged_vlans = ",".join(str(v) for v in sorted(vlans_seen)) if len(vlans_seen) >= 2 else (str(vlan) if vlan else None)
+            neighbor, remote_port = lldp_by_port.get(port, (None, None))
             poe_status, poe_watts = poe_by_port.get(port, ("off", 0.0))
             device_type = self._classify_lldp(neighbor, poe_status)
+            if device_type == "Wireless AP":
+                role_hint = "ap"
+            elif is_trunk_cfg or len(vlans_seen) >= 2:
+                role_hint = "trunk"
+            elif status == "up" and ((mac_count >= 2 and device_type not in ("IP Phone", "IP Phone + PC")) or mac_count >= 3):
+                role_hint = "hub"
+            else:
+                role_hint = "access"
             results.append(
                 PortTelemetry(
                     switch_id=switch_id,
@@ -121,6 +188,10 @@ class NetmikoSwitchCollector(SwitchCollector):
                     mac_address=mac_addr,
                     lldp_device_type=device_type,
                     lldp_neighbor=neighbor,
+                    lldp_remote_port=remote_port or None,
+                    mac_count=mac_count,
+                    tagged_vlans=tagged_vlans,
+                    port_role_hint=role_hint,
                     poe_status=poe_status,
                     poe_watts=poe_watts,
                 )
@@ -131,6 +202,8 @@ class NetmikoSwitchCollector(SwitchCollector):
         self, switch_id: str, intf_out: str, mac_out: str, lldp_out: str, poe_out: str
     ) -> list[PortTelemetry]:
         mac_by_port: dict[str, tuple[str, int | None]] = {}
+        macs_by_port: dict[str, set[str]] = {}
+        vlans_by_port: dict[str, set[int]] = {}
         for line in mac_out.splitlines():
             m = MAC_RE.search(line)
             if not m:
@@ -138,13 +211,16 @@ class NetmikoSwitchCollector(SwitchCollector):
             parts = line.split()
             if len(parts) >= 4:
                 vlan = int(parts[0]) if parts[0].isdigit() else None
-                mac_by_port[parts[-1]] = (normalize_mac(m.group(1)), vlan)
+                mac_norm = normalize_mac(m.group(1))
+                port = parts[-1]
+                macs_by_port.setdefault(port, set()).add(mac_norm)
+                if vlan is not None:
+                    vlans_by_port.setdefault(port, set()).add(vlan)
+                mac_by_port.setdefault(port, (mac_norm, vlan))
 
-        lldp_by_port: dict[str, str] = {}
-        for line in lldp_out.splitlines():
-            parts = line.split()
-            if len(parts) >= 2 and re.match(r"^(Gi|Fa|Te|Tw)\d+", parts[1]):
-                lldp_by_port[parts[1]] = parts[0]
+        lldp_by_port: dict[str, tuple[str, str]] = {}
+        for item in self._parse_lldp_table_cisco(lldp_out):
+            lldp_by_port[item["local_port"]] = (item["neighbor"], item["remote_port"])
 
         results: list[PortTelemetry] = []
         for line in intf_out.splitlines():
@@ -152,10 +228,24 @@ class NetmikoSwitchCollector(SwitchCollector):
             if len(parts) < 6 or not re.match(r"^(Gi|Fa|Te|Tw)\d+", parts[0]):
                 continue
             port = parts[0]
+            low_line = line.lower()
             status = "up" if "connected" in parts else ("admin-down" if "disabled" in parts else "down")
+            is_trunk_cfg = "trunk" in low_line
             mac_addr, vlan = mac_by_port.get(port, (None, None))
-            neighbor = lldp_by_port.get(port)
+            mac_count = len(macs_by_port.get(port, set())) or (1 if mac_addr else 0)
+            vlans_seen = vlans_by_port.get(port, set())
+            tagged_vlans = ",".join(str(v) for v in sorted(vlans_seen)) if len(vlans_seen) >= 2 else (str(vlan) if vlan else None)
+            neighbor, remote_port = lldp_by_port.get(port, (None, None))
             poe_status = "delivering" if port in poe_out and "on" in poe_out.lower() else "off"
+            dev_type = self._classify_lldp(neighbor, poe_status)
+            if dev_type == "Wireless AP":
+                role_hint = "ap"
+            elif is_trunk_cfg or len(vlans_seen) >= 2:
+                role_hint = "trunk"
+            elif status == "up" and ((mac_count >= 2 and dev_type not in ("IP Phone", "IP Phone + PC")) or mac_count >= 3):
+                role_hint = "hub"
+            else:
+                role_hint = "access"
             results.append(
                 PortTelemetry(
                     switch_id=switch_id,
@@ -165,8 +255,12 @@ class NetmikoSwitchCollector(SwitchCollector):
                     vlan=vlan,
                     speed_mbps="1000M" if status == "up" else "auto",
                     mac_address=mac_addr,
-                    lldp_device_type=self._classify_lldp(neighbor, poe_status),
+                    lldp_device_type=dev_type,
                     lldp_neighbor=neighbor,
+                    lldp_remote_port=remote_port or None,
+                    mac_count=mac_count,
+                    tagged_vlans=tagged_vlans,
+                    port_role_hint=role_hint,
                     poe_status=poe_status,
                     poe_watts=5.0 if poe_status == "delivering" else 0.0,
                 )

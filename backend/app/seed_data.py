@@ -728,7 +728,85 @@ def build_seed_dataset() -> dict[str, list[dict[str, Any]]]:
                     }
                 )
 
+        # 示範：偵測到多個 MAC 的疑似下接 Hub / 迷你交換器埠位 (Port 1/1/42)
+        if "1/1/42" in sw_ports:
+            sw_ports["1/1/42"].update(
+                {
+                    "port_role": "hub",
+                    "port_description": f"{fl} 會議室桌面 Hub（偵測 {2 + u_idx} 筆 MAC）",
+                    "mac_address": f"02:00:5e:77:0{u_idx}:42",
+                    "mac_vendor": "Desktop Mini-Switch",
+                    "ip_address": f"{u['subnet_prefix']}.192",
+                    "dhcp_hostname": f"HUB-{fl_tag}-01",
+                    "vlan": u["vlan_default"],
+                    "port_status": "up",
+                    "speed_mbps": "1000M",
+                    "rx_mbps": 18.5,
+                    "tx_mbps": 11.2,
+                    "utilization_pct": 3.0,
+                    "mac_count": 2 + u_idx,
+                    "lldp_device_type": "Unmanaged Hub",
+                    "lldp_neighbor": f"HUB-{fl_tag}-01",
+                    "poe_status": "off",
+                    "poe_watts": 0.0,
+                }
+            )
+
+        # 示範：跨交換器 LLDP Trunk 備援互連 (SW-ACC-A1:1/1/48 <-> SW-ACC-B1:1/1/48)
+        if "1/1/48" in sw_ports and len(DEMO_UNITS) >= 2:
+            peer_sw = DEMO_UNITS[1]["switch_id"] if u_idx == 1 else DEMO_UNITS[0]["switch_id"]
+            peer_ip = DEMO_UNITS[1]["switch_ip"] if u_idx == 1 else DEMO_UNITS[0]["switch_ip"]
+            sw_ports["1/1/48"].update(
+                {
+                    "port_role": "trunk",
+                    "port_description": f"Trunk -> {peer_sw}:1/1/48 (VLAN 10,20,30,40,60)",
+                    "mac_address": f"02:00:5e:88:0{u_idx}:48",
+                    "mac_vendor": "Switch Vendor",
+                    "ip_address": peer_ip,
+                    "dhcp_hostname": f"{peer_sw.lower()}.example.local",
+                    "vlan": 254,
+                    "tagged_vlans": "10,20,30,40,60,254",
+                    "port_status": "up",
+                    "speed_mbps": "1000M",
+                    "rx_mbps": 42.0,
+                    "tx_mbps": 38.0,
+                    "utilization_pct": 8.0,
+                    "mac_count": 12,
+                    "lldp_device_type": "Access Switch",
+                    "lldp_neighbor": f"{peer_sw.lower()}.example.local",
+                    "lldp_remote_port": "1/1/48",
+                    "poe_status": "off",
+                    "poe_watts": 0.0,
+                }
+            )
+
+        # 補齊上行埠的 lldp_remote_port 與 tagged_vlans
+        for up_p, cp_port in (("1/1/49", c_p1), ("1/1/50", c_p2)):
+            if up_p in sw_ports:
+                sw_ports[up_p]["lldp_remote_port"] = cp_port
+                sw_ports[up_p]["tagged_vlans"] = "10,20,30,40,60,254"
+                sw_ports[up_p]["mac_count"] = 24
+            if cp_port in core_port_map:
+                core_port_map[cp_port]["lldp_remote_port"] = up_p
+                core_port_map[cp_port]["tagged_vlans"] = "10,20,30,40,60,254"
+                core_port_map[cp_port]["mac_count"] = 24
+
+        # 確保每列欄位一致（供 _insert_rows 批量插入）
+        for row in sw_ports.values():
+            row.setdefault("lldp_remote_port", None)
+            row.setdefault("mac_count", 1 if row.get("mac_address") else 0)
+            row.setdefault("tagged_vlans", None)
+
         active_bindings.extend(sw_ports.values())
+
+    for row in core_port_map.values():
+        row.setdefault("lldp_remote_port", None)
+        row.setdefault("mac_count", 1 if row.get("mac_address") else 0)
+        row.setdefault("tagged_vlans", None)
+    for row in active_bindings:
+        row.setdefault("lldp_remote_port", None)
+        row.setdefault("mac_count", 1 if row.get("mac_address") else 0)
+        row.setdefault("tagged_vlans", None)
 
     active_bindings.extend(core_port_map.values())
 

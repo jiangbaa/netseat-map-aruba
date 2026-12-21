@@ -515,21 +515,28 @@ class DiscoveryService:
                         new_value=str(ip_addr),
                     )
 
-                resolved_role = (
-                    "ap"
-                    if port.lldp_device_type == "Wireless AP"
-                    else (prev.get("port_role") or ("trunk" if sw["device_role"] == "core_switch" else "access"))
-                )
+                if port.lldp_device_type == "Wireless AP" or port.port_role_hint == "ap":
+                    resolved_role = "ap"
+                elif port.port_role_hint in ("uplink", "trunk", "hub"):
+                    resolved_role = port.port_role_hint
+                else:
+                    resolved_role = prev.get("port_role") or ("trunk" if sw["device_role"] == "core_switch" else "access")
+
                 self.db.execute(
                     """
                     INSERT INTO active_bindings (
                         switch_id, switch_port, port_role, mac_address, mac_vendor, ip_address, dhcp_hostname,
                         vlan, admin_status, port_status, speed_mbps, rx_mbps, tx_mbps, utilization_pct,
-                        packet_loss_pct, crc_errors, lldp_device_type, lldp_neighbor, poe_status, poe_watts,
+                        packet_loss_pct, crc_errors, lldp_device_type, lldp_neighbor, lldp_remote_port,
+                        mac_count, tagged_vlans, poe_status, poe_watts,
                         quarantined, anomaly_flag, anomaly_reason, last_seen
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT (switch_id, switch_port) DO UPDATE SET
-                        port_role = CASE WHEN EXCLUDED.port_role = 'ap' THEN 'ap' ELSE active_bindings.port_role END,
+                        port_role = CASE
+                            WHEN EXCLUDED.port_role IN ('ap', 'uplink', 'trunk', 'hub') THEN EXCLUDED.port_role
+                            WHEN active_bindings.port_role = 'hub' AND EXCLUDED.mac_count <= 1 THEN 'access'
+                            ELSE active_bindings.port_role
+                        END,
                         mac_address = EXCLUDED.mac_address,
                         mac_vendor = COALESCE(EXCLUDED.mac_vendor, active_bindings.mac_vendor),
                         ip_address = COALESCE(EXCLUDED.ip_address, active_bindings.ip_address),
@@ -545,6 +552,9 @@ class DiscoveryService:
                         crc_errors = EXCLUDED.crc_errors,
                         lldp_device_type = EXCLUDED.lldp_device_type,
                         lldp_neighbor = EXCLUDED.lldp_neighbor,
+                        lldp_remote_port = COALESCE(EXCLUDED.lldp_remote_port, active_bindings.lldp_remote_port),
+                        mac_count = EXCLUDED.mac_count,
+                        tagged_vlans = COALESCE(EXCLUDED.tagged_vlans, active_bindings.tagged_vlans),
                         poe_status = EXCLUDED.poe_status,
                         poe_watts = EXCLUDED.poe_watts,
                         quarantined = EXCLUDED.quarantined,
@@ -571,6 +581,9 @@ class DiscoveryService:
                         port.crc_errors,
                         port.lldp_device_type,
                         port.lldp_neighbor,
+                        port.lldp_remote_port,
+                        port.mac_count,
+                        port.tagged_vlans,
                         port.poe_status,
                         port.poe_watts,
                         self._bool_val(is_quarantined),
@@ -1444,7 +1457,7 @@ class DiscoveryService:
             return False
 
         bindings = self.db.fetch_all(
-            "SELECT switch_id, switch_port, lldp_neighbor, ip_address FROM active_bindings "
+            "SELECT switch_id, switch_port, lldp_neighbor, lldp_remote_port, ip_address, port_role, tagged_vlans FROM active_bindings "
             "WHERE lldp_neighbor IS NOT NULL OR ip_address IS NOT NULL"
         )
         linked = 0
@@ -1462,23 +1475,36 @@ class DiscoveryService:
             if not peer_id or peer_id == sw_id:
                 continue
 
-            sw_rank = rank_map.get(dev_by_id[sw_id]["device_role"], 5)
-            peer_rank = rank_map.get(dev_by_id[peer_id]["device_role"], 5)
+            sw_role = dev_by_id[sw_id]["device_role"]
+            peer_role = dev_by_id[peer_id]["device_role"]
+            sw_rank = rank_map.get(sw_role, 5)
+            peer_rank = rank_map.get(peer_role, 5)
+            rem_port = str(b.get("lldp_remote_port") or "").strip() or None
+            multi_vlan = len([v for v in str(b.get("tagged_vlans") or "").split(",") if v.strip()]) >= 2
+
+            # 自動標記交換器互連埠位角色為 uplink（連往較高層 Core/FW）或 trunk（同層跨交換器/多 VLAN）
+            if sw_role in ("core_switch", "access_switch") and peer_role in ("firewall", "core_switch", "access_switch"):
+                desired_port_role = "uplink" if peer_rank < sw_rank else ("trunk" if (multi_vlan or peer_rank == sw_rank) else "uplink")
+                if b.get("port_role") not in ("uplink", "trunk"):
+                    self.db.execute(
+                        "UPDATE active_bindings SET port_role = ? WHERE switch_id = ? AND switch_port = ?",
+                        (desired_port_role, sw_id, b["switch_port"]),
+                    )
 
             # 階層較高者作為父節點（Firewall -> Core -> Access -> Server/AP）
             if sw_rank < peer_rank:
                 if not parent_of.get(peer_id) and not _would_cycle(peer_id, sw_id):
                     self.db.execute(
-                        "UPDATE network_devices SET parent_device_id = ?, parent_port = COALESCE(parent_port, ?) WHERE switch_id = ?",
-                        (sw_id, b["switch_port"], peer_id),
+                        "UPDATE network_devices SET parent_device_id = ?, parent_port = COALESCE(parent_port, ?), uplink_port = COALESCE(uplink_port, ?) WHERE switch_id = ?",
+                        (sw_id, b["switch_port"], rem_port, peer_id),
                     )
                     parent_of[peer_id] = sw_id
                     linked += 1
             elif peer_rank < sw_rank:
                 if not parent_of.get(sw_id) and not _would_cycle(sw_id, peer_id):
                     self.db.execute(
-                        "UPDATE network_devices SET parent_device_id = ?, uplink_port = COALESCE(uplink_port, ?) WHERE switch_id = ?",
-                        (peer_id, b["switch_port"], sw_id),
+                        "UPDATE network_devices SET parent_device_id = ?, uplink_port = COALESCE(uplink_port, ?), parent_port = COALESCE(parent_port, ?) WHERE switch_id = ?",
+                        (peer_id, b["switch_port"], rem_port, sw_id),
                     )
                     parent_of[sw_id] = peer_id
                     linked += 1
@@ -1486,18 +1512,75 @@ class DiscoveryService:
                 # 同階層串接（例如 Access Switch 串聯）：將無父節點者接到已有父節點或 ID 較小者
                 if parent_of.get(sw_id) and not parent_of.get(peer_id) and not _would_cycle(peer_id, sw_id):
                     self.db.execute(
-                        "UPDATE network_devices SET parent_device_id = ?, parent_port = COALESCE(parent_port, ?) WHERE switch_id = ?",
-                        (sw_id, b["switch_port"], peer_id),
+                        "UPDATE network_devices SET parent_device_id = ?, parent_port = COALESCE(parent_port, ?), uplink_port = COALESCE(uplink_port, ?) WHERE switch_id = ?",
+                        (sw_id, b["switch_port"], rem_port, peer_id),
                     )
                     parent_of[peer_id] = sw_id
                     linked += 1
                 elif not parent_of.get(sw_id) and not parent_of.get(peer_id) and sw_id < peer_id and not _would_cycle(peer_id, sw_id):
                     self.db.execute(
-                        "UPDATE network_devices SET parent_device_id = ?, parent_port = COALESCE(parent_port, ?) WHERE switch_id = ?",
-                        (sw_id, b["switch_port"], peer_id),
+                        "UPDATE network_devices SET parent_device_id = ?, parent_port = COALESCE(parent_port, ?), uplink_port = COALESCE(uplink_port, ?) WHERE switch_id = ?",
+                        (sw_id, b["switch_port"], rem_port, peer_id),
                     )
                     parent_of[peer_id] = sw_id
                     linked += 1
         return linked
+
+    def sync_lldp_topology(self, operator: str = "it-admin") -> dict[str, Any]:
+        """透過 SNMP LLDP 與 SSH `show lldp neighbor-info` / `show lldp neighbors` 同步所有交換器與 AP 連線拓撲。"""
+        now = _now_iso()
+        ssh_updated = 0
+        ssh_errors: list[str] = []
+
+        if not settings.is_mock and settings.switch_ssh_username and settings.switch_ssh_password:
+            switches = self.db.fetch_all(
+                "SELECT * FROM network_devices WHERE device_role IN ('core_switch', 'access_switch') ORDER BY switch_id"
+            )
+            inv = {s["switch_id"]: dict(s) for s in switches}
+            ssh_col = NetmikoSwitchCollector(inv)
+            for sw in switches:
+                sid = sw["switch_id"]
+                try:
+                    rows = ssh_col.collect_lldp_neighbors(sid)
+                    for r in rows:
+                        loc_p = r["local_port"]
+                        neigh = r["neighbor"]
+                        rem_p = r.get("remote_port") or None
+                        is_ap = is_wireless_ap_candidate(neighbor=neigh)
+                        dev_type = "Wireless AP" if is_ap else "Switch"
+                        role_val = "ap" if is_ap else "trunk"
+                        self.db.execute(
+                            """INSERT INTO active_bindings (
+                                switch_id, switch_port, port_role, admin_status, port_status,
+                                lldp_device_type, lldp_neighbor, lldp_remote_port, last_seen
+                            ) VALUES (?, ?, ?, 'up', 'up', ?, ?, ?, ?)
+                            ON CONFLICT (switch_id, switch_port) DO UPDATE SET
+                                port_role = CASE WHEN EXCLUDED.port_role = 'ap' THEN 'ap' ELSE active_bindings.port_role END,
+                                lldp_device_type = COALESCE(EXCLUDED.lldp_device_type, active_bindings.lldp_device_type),
+                                lldp_neighbor = EXCLUDED.lldp_neighbor,
+                                lldp_remote_port = COALESCE(EXCLUDED.lldp_remote_port, active_bindings.lldp_remote_port),
+                                last_seen = EXCLUDED.last_seen""",
+                            (sid, loc_p, role_val, dev_type, neigh, rem_p, now),
+                        )
+                        ssh_updated += 1
+                except Exception as exc:
+                    ssh_errors.append(f"{sid}: {exc}")
+
+        synced_aps = self.sync_aps_from_switch_bindings(now=now)
+        linked_sw = self.sync_switch_parents_from_lldp()
+        msg = (
+            f"LLDP 拓撲同步完成：已同步 {synced_aps} 顆無線 AP、{linked_sw} 條交換器連線"
+            + (f"（SSH `show lldp nei` 擷取 {ssh_updated} 筆鄰居）" if ssh_updated else "")
+        )
+        self.log_audit("lldp_sync", operator, "TOPOLOGY", msg, "warning" if ssh_errors else "info")
+        return {
+            "status": "ok",
+            "ssh_lldp_neighbors": ssh_updated,
+            "synced_aps": synced_aps,
+            "linked_switches": linked_sw,
+            "errors": ssh_errors,
+            "message": msg,
+        }
+
 
 

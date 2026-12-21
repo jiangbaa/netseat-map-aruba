@@ -484,11 +484,35 @@ def delete_seat(seat_id: str) -> dict[str, Any]:
 # 3. L2/L3 拓撲圖、機房機櫃視圖與 RCA 根因分析 API
 # =============================================================================
 
+@app.post("/api/topology/sync-lldp")
+def sync_topology_from_lldp() -> dict[str, Any]:
+    """透過 SNMP LLDP 與 SSH `show lldp neighbor-info` / `show lldp neighbors` 同步所有交換器與 AP 拓撲連線。"""
+    assert discovery_service is not None
+    return discovery_service.sync_lldp_topology(operator="it-admin")
+
+
+def _parse_vlan_list(vlan_val: Any, tagged_vlans: Any) -> list[int]:
+    out: set[int] = set()
+    if vlan_val is not None:
+        try:
+            v = int(vlan_val)
+            if 1 <= v <= 4094:
+                out.add(v)
+        except (TypeError, ValueError):
+            pass
+    for tok in str(tagged_vlans or "").split(","):
+        tok = tok.strip()
+        if tok.isdigit():
+            v = int(tok)
+            if 1 <= v <= 4094:
+                out.add(v)
+    return sorted(out)
+
+
 @app.get("/api/topology")
 def get_network_topology() -> dict[str, Any]:
-    """回傳完整 L2/L3 網路拓撲節點與連線（含即時頻寬利用率、封包遺失率、LLDP 自動串聯與階層補齊連線）。"""
+    """回傳完整 L2/L3 網路拓撲節點與連線（整合 LLDP Switch↔Switch、Switch↔AP、Uplink/Trunk/Hub/VLAN 資訊）。"""
     assert discovery_service is not None
-    # 自動從交換器埠位同步無線 AP 與 LLDP 上下游關係
     try:
         discovery_service.sync_aps_from_switch_bindings()
         discovery_service.sync_switch_parents_from_lldp()
@@ -508,11 +532,26 @@ def get_network_topology() -> dict[str, Any]:
         if s.get("switch_id"):
             seats_by_sw.setdefault(s["switch_id"], []).append(s)
 
-    dev_ids = {d["switch_id"] for d in devs}
+    dev_by_id = {d["switch_id"]: d for d in devs}
+    dev_ids = set(dev_by_id.keys())
+    dev_lookup: dict[str, str] = {}
+    for d in devs:
+        sid = d["switch_id"]
+        dev_lookup[sid.lower()] = sid
+        if d.get("hostname"):
+            h = str(d["hostname"]).strip().lower()
+            dev_lookup[h] = sid
+            dev_lookup[h.split(".")[0]] = sid
+        if d.get("mgmt_ip") and str(d["mgmt_ip"]) != "0.0.0.0":
+            dev_lookup[str(d["mgmt_ip"]).strip()] = sid
+
+    rank_map = {"firewall": 0, "core_switch": 1, "access_switch": 2, "wireless_ap": 3, "server": 4}
+    all_vlans_set: set[int] = set()
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
     parent_map: dict[str, str] = {}
     edge_pairs: set[tuple[str, str]] = set()
+    undirected_edges: dict[frozenset[str], dict[str, Any]] = {}
     warn_util = float(db.get_setting("traffic_warn_pct", "75"))
     warn_loss = float(db.get_setting("packet_loss_warn_pct", "0.5"))
 
@@ -522,6 +561,26 @@ def get_network_topology() -> dict[str, Any]:
         sw_seats = seats_by_sw.get(sid, [])
         raw_parent = d.get("parent_device_id")
         valid_parent = raw_parent if (raw_parent and raw_parent in dev_ids and raw_parent != sid) else None
+
+        sw_vlans: set[int] = set()
+        for p in sw_ports:
+            if p.get("port_status") == "up":
+                for v in _parse_vlan_list(p.get("vlan"), p.get("tagged_vlans")):
+                    sw_vlans.add(v)
+                    all_vlans_set.add(v)
+        if d.get("ap_vlan"):
+            try:
+                av = int(d["ap_vlan"])
+                sw_vlans.add(av)
+                all_vlans_set.add(av)
+            except (TypeError, ValueError):
+                pass
+
+        hub_cnt = sum(1 for p in sw_ports if p.get("port_status") == "up" and (p.get("port_role") == "hub" or (int(p.get("mac_count") or 0) >= 2 and p.get("port_role") == "access")))
+        trunk_cnt = sum(1 for p in sw_ports if p.get("port_status") == "up" and p.get("port_role") == "trunk")
+        uplink_cnt = sum(1 for p in sw_ports if p.get("port_status") == "up" and p.get("port_role") == "uplink")
+        ap_cnt = sum(1 for p in sw_ports if p.get("port_status") == "up" and p.get("port_role") == "ap")
+
         node = {
             "id": sid,
             "hostname": d["hostname"],
@@ -548,6 +607,11 @@ def get_network_topology() -> dict[str, Any]:
             "seats_count": len(sw_seats),
             "employees_count": sum(1 for s in sw_seats if s.get("emp_id")),
             "poe_watts": round(sum(float(p["poe_watts"] or 0.0) for p in sw_ports), 1),
+            "active_vlans": sorted(sw_vlans),
+            "hub_ports_count": hub_cnt,
+            "trunk_ports_count": trunk_cnt,
+            "uplink_ports_count": uplink_cnt,
+            "ap_ports_count": ap_cnt,
         }
         nodes.append(node)
 
@@ -563,26 +627,127 @@ def get_network_topology() -> dict[str, Any]:
             total_tx = round(sum(float(b.get("tx_mbps") or 0.0) for b in matched_bindings), 1)
             link_speed = matched_bindings[0]["speed_mbps"] if matched_bindings else d.get("port_speed_spec")
             link_status = "down" if (d.get("device_status") == "down") else "up"
+            link_vlans: set[int] = set()
+            for mb in matched_bindings:
+                link_vlans.update(_parse_vlan_list(mb.get("vlan"), mb.get("tagged_vlans")))
+            if d.get("ap_vlan"):
+                try:
+                    link_vlans.add(int(d["ap_vlan"]))
+                except (TypeError, ValueError):
+                    pass
+
+            role_cur = d["device_role"]
+            p_role_dev = dev_by_id[valid_parent]["device_role"]
+            if role_cur == "wireless_ap":
+                ltype = "ap"
+            elif role_cur == "server":
+                ltype = "server"
+            elif any(mb.get("port_role") == "trunk" for mb in matched_bindings) or (p_role_dev == role_cur and role_cur == "access_switch"):
+                ltype = "trunk"
+            else:
+                ltype = "uplink"
+
             parent_map[sid] = valid_parent
             edge_pairs.add((valid_parent, sid))
-            edges.append(
-                {
-                    "source": valid_parent,
-                    "target": sid,
-                    "source_port": d.get("parent_port"),
-                    "target_port": d.get("uplink_port"),
-                    "speed": link_speed,
-                    "status": link_status,
-                    "utilization_pct": max_util,
-                    "packet_loss_pct": max_loss,
-                    "rx_mbps": total_rx,
-                    "tx_mbps": total_tx,
-                    "congested": max_util >= warn_util or max_loss >= warn_loss,
-                    "inferred": False,
-                }
-            )
+            e_obj = {
+                "source": valid_parent,
+                "target": sid,
+                "source_port": d.get("parent_port"),
+                "target_port": d.get("uplink_port") or (matched_bindings[0].get("lldp_remote_port") if matched_bindings else None),
+                "speed": link_speed,
+                "status": link_status,
+                "utilization_pct": max_util,
+                "packet_loss_pct": max_loss,
+                "rx_mbps": total_rx,
+                "tx_mbps": total_tx,
+                "congested": max_util >= warn_util or max_loss >= warn_loss,
+                "inferred": False,
+                "lldp_verified": bool(matched_bindings and matched_bindings[0].get("lldp_neighbor")),
+                "link_type": ltype,
+                "vlans": sorted(link_vlans),
+            }
+            edges.append(e_obj)
+            undirected_edges[frozenset((valid_parent, sid))] = e_obj
 
-    # 自動為尚未指定上層的納管設備補上邏輯階層連線，確保新增設備加入後自動串聯不孤立
+    # 補充所有由 LLDP (SNMP / show lldp nei) 實測發現的跨交換器 / 備援 Trunk / AP 實體連線
+    for b in bindings:
+        sw_id = b["switch_id"]
+        if sw_id not in dev_by_id or b.get("port_status") != "up":
+            continue
+        neigh_raw = str(b.get("lldp_neighbor") or "").split("(")[0].strip().lower()
+        ip_raw = str(b.get("ip_address") or "").strip()
+        peer_id = (
+            dev_lookup.get(neigh_raw)
+            or dev_lookup.get(neigh_raw.split(".")[0])
+            or dev_lookup.get(ip_raw)
+        )
+        if not peer_id or peer_id == sw_id:
+            continue
+        pair_key = frozenset((sw_id, peer_id))
+        b_vlans = _parse_vlan_list(b.get("vlan"), b.get("tagged_vlans"))
+        if pair_key in undirected_edges:
+            # 補齊對端埠號、VLAN 與 LLDP 驗證旗標
+            ex = undirected_edges[pair_key]
+            ex["lldp_verified"] = True
+            if ex["source"] == sw_id and not ex.get("source_port"):
+                ex["source_port"] = b["switch_port"]
+            elif ex["target"] == sw_id and not ex.get("target_port"):
+                ex["target_port"] = b["switch_port"]
+            if b.get("lldp_remote_port"):
+                if ex["source"] == sw_id and not ex.get("target_port"):
+                    ex["target_port"] = b["lldp_remote_port"]
+                elif ex["target"] == sw_id and not ex.get("source_port"):
+                    ex["source_port"] = b["lldp_remote_port"]
+            if b_vlans:
+                ex["vlans"] = sorted(set(ex.get("vlans") or []) | set(b_vlans))
+            continue
+
+        # 新增額外的實體 LLDP 互連線（例如跨樓層 Trunk 或雙核心備援線）
+        r_a = rank_map.get(dev_by_id[sw_id]["device_role"], 5)
+        r_b = rank_map.get(dev_by_id[peer_id]["device_role"], 5)
+        if r_a <= r_b:
+            src, tgt = sw_id, peer_id
+            s_port, t_port = b["switch_port"], b.get("lldp_remote_port")
+        else:
+            src, tgt = peer_id, sw_id
+            s_port, t_port = b.get("lldp_remote_port"), b["switch_port"]
+
+        tgt_role = dev_by_id[tgt]["device_role"]
+        if tgt_role == "wireless_ap":
+            ltype = "ap"
+        elif tgt_role == "server":
+            ltype = "server"
+        elif r_a == r_b or b.get("port_role") == "trunk" or len(b_vlans) >= 2:
+            ltype = "trunk"
+        else:
+            ltype = "uplink"
+
+        u_pct = float(b.get("utilization_pct") or 0.0)
+        l_pct = float(b.get("packet_loss_pct") or 0.0)
+        e_obj = {
+            "source": src,
+            "target": tgt,
+            "source_port": s_port,
+            "target_port": t_port,
+            "speed": b.get("speed_mbps") or "1000M",
+            "status": "up",
+            "utilization_pct": u_pct,
+            "packet_loss_pct": l_pct,
+            "rx_mbps": float(b.get("rx_mbps") or 0.0),
+            "tx_mbps": float(b.get("tx_mbps") or 0.0),
+            "congested": u_pct >= warn_util or l_pct >= warn_loss,
+            "inferred": False,
+            "lldp_verified": True,
+            "link_type": ltype,
+            "vlans": b_vlans,
+        }
+        edges.append(e_obj)
+        edge_pairs.add((src, tgt))
+        undirected_edges[pair_key] = e_obj
+        if tgt not in parent_map:
+            parent_map[tgt] = src
+
+    # 自動為尚未指定上層亦無 LLDP 的納管設備補上邏輯階層連線，確保新增設備加入後自動串聯不孤立
     firewalls = [n for n in nodes if n["device_role"] == "firewall"]
     cores = [n for n in nodes if n["device_role"] == "core_switch"]
     accesses = [n for n in nodes if n["device_role"] == "access_switch"]
@@ -623,7 +788,7 @@ def get_network_topology() -> dict[str, Any]:
         else:
             cand = root_id
 
-        if cand and cand != nid and (cand, nid) not in edge_pairs and not _creates_cycle(nid, cand):
+        if cand and cand != nid and frozenset((cand, nid)) not in undirected_edges and not _creates_cycle(nid, cand):
             parent_map[nid] = cand
             edge_pairs.add((cand, nid))
             n["effective_parent_id"] = cand
@@ -641,6 +806,9 @@ def get_network_topology() -> dict[str, Any]:
                     "tx_mbps": 0.0,
                     "congested": False,
                     "inferred": True,
+                    "lldp_verified": False,
+                    "link_type": "inferred",
+                    "vlans": [],
                 }
             )
 
@@ -651,7 +819,7 @@ def get_network_topology() -> dict[str, Any]:
         except Exception:
             pass
 
-    return {"nodes": nodes, "edges": edges, "rca_by_device": rca_by_device}
+    return {"nodes": nodes, "edges": edges, "all_vlans": sorted(all_vlans_set), "rca_by_device": rca_by_device}
 
 
 @app.get("/api/racks")
@@ -1132,6 +1300,8 @@ def list_device_ports(switch_id: str) -> dict[str, Any]:
         item = dict(r)
         item["anomaly_flag"] = bool(item["anomaly_flag"])
         item["quarantined"] = bool(item.get("quarantined"))
+        item["mac_count"] = int(item.get("mac_count") or (1 if item.get("mac_address") else 0))
+        item["vlans_list"] = _parse_vlan_list(item.get("vlan"), item.get("tagged_vlans"))
         for nk in ("poe_watts", "rx_mbps", "tx_mbps", "utilization_pct", "packet_loss_pct"):
             item[nk] = float(item.get(nk) or 0.0)
         for k in ("mac_address", "ip_address", "last_seen"):

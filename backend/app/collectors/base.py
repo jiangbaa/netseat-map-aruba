@@ -27,8 +27,12 @@ class PortTelemetry:
     crc_errors: int = 0
     lldp_device_type: Optional[str] = None
     lldp_neighbor: Optional[str] = None
+    lldp_remote_port: Optional[str] = None
     lldp_sys_desc: Optional[str] = None
     lldp_mgmt_ip: Optional[str] = None
+    mac_count: int = 1
+    tagged_vlans: Optional[str] = None
+    port_role_hint: Optional[str] = None
     poe_status: str = "off"
     poe_watts: float = 0.0
 

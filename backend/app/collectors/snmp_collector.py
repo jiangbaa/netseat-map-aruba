@@ -28,6 +28,8 @@ STANDARD_OIDS = {
     "lldpLocPortId": "1.0.8802.1.1.2.1.3.7.1.3",
     "lldpLocPortDesc": "1.0.8802.1.1.2.1.3.7.1.4",
     "lldpRemChassisId": "1.0.8802.1.1.2.1.4.1.1.5",
+    "lldpRemPortId": "1.0.8802.1.1.2.1.4.1.1.7",
+    "lldpRemPortDesc": "1.0.8802.1.1.2.1.4.1.1.8",
     "lldpRemSysName": "1.0.8802.1.1.2.1.4.1.1.9",
     "lldpRemSysDesc": "1.0.8802.1.1.2.1.4.1.1.10",
     "lldpRemSysCapSupported": "1.0.8802.1.1.2.1.4.1.1.11",
@@ -87,6 +89,24 @@ def has_wlan_ap_capability(raw_cap: str | None) -> bool:
         try:
             first_byte = int(hex_bytes[0], 16)
             return bool(first_byte & 0x10)
+        except ValueError:
+            return False
+    return False
+
+
+def has_switch_bridge_capability(raw_cap: str | None) -> bool:
+    """判斷 LLDP 鄰居是否具備 Bridge/Switch (bit 2, 0x20) 且非純 WLAN AP。"""
+    if not raw_cap or has_wlan_ap_capability(raw_cap):
+        return False
+    low = raw_cap.strip().lower()
+    if "bridge" in low:
+        return True
+    cleaned = re.sub(r"^0x", "", low)
+    hex_bytes = re.findall(r"[0-9a-f]{2}", cleaned)
+    if hex_bytes:
+        try:
+            first_byte = int(hex_bytes[0], 16)
+            return bool(first_byte & 0x20)
         except ValueError:
             return False
     return False
@@ -235,6 +255,8 @@ class SnmpSwitchCollector(SwitchCollector):
         lldp_loc = snmp_walk_oid(host, STANDARD_OIDS["lldpLocPortId"], dev)
         lldp_loc_desc = snmp_walk_oid(host, STANDARD_OIDS["lldpLocPortDesc"], dev)
         lldp_chassis = snmp_walk_oid(host, STANDARD_OIDS["lldpRemChassisId"], dev)
+        lldp_rem_port = snmp_walk_oid(host, STANDARD_OIDS["lldpRemPortId"], dev)
+        lldp_rem_pdesc = snmp_walk_oid(host, STANDARD_OIDS["lldpRemPortDesc"], dev)
         lldp_rem = snmp_walk_oid(host, STANDARD_OIDS["lldpRemSysName"], dev)
         lldp_desc = snmp_walk_oid(host, STANDARD_OIDS["lldpRemSysDesc"], dev)
         lldp_cap = snmp_walk_oid(host, STANDARD_OIDS["lldpRemSysCapEnabled"], dev)
@@ -272,8 +294,10 @@ class SnmpSwitchCollector(SwitchCollector):
                 return if_to_port[br_if]
             return lldp_loc.get(loc_num, "").strip() or lldp_loc_desc.get(loc_num, "").strip()
 
-        # 解析 Q-BRIDGE-MIB FDB: suffix = "<vlan>.<m1>.<m2>.<m3>.<m4>.<m5>.<m6>" -> bridgePort
+        # 解析 Q-BRIDGE-MIB FDB: 統計每埠所有 MAC 數量（偵測下接 Hub/小型 Switch）與跨 VLAN（偵測 Trunk）
         mac_by_if: dict[str, tuple[str, int | None]] = {}
+        macs_by_if: dict[str, set[str]] = {}
+        vlans_by_if: dict[str, set[int]] = {}
         for suffix, br_port in fdb_map.items():
             segs = suffix.split(".")
             if len(segs) != 7:
@@ -284,8 +308,11 @@ class SnmpSwitchCollector(SwitchCollector):
             except ValueError:
                 continue
             if_idx = bridge_to_if.get(br_port, br_port)
-            if if_idx in if_to_port and if_idx not in mac_by_if:
-                mac_by_if[if_idx] = (mac_str, vlan_id)
+            if if_idx in if_to_port:
+                macs_by_if.setdefault(if_idx, set()).add(mac_str)
+                vlans_by_if.setdefault(if_idx, set()).add(vlan_id)
+                if if_idx not in mac_by_if:
+                    mac_by_if[if_idx] = (mac_str, vlan_id)
 
         # 預設 PVID（bridgePort -> vlan）
         pvid_by_if: dict[str, int] = {}
@@ -294,8 +321,9 @@ class SnmpSwitchCollector(SwitchCollector):
                 if_idx = bridge_to_if.get(br_port, br_port)
                 pvid_by_if[if_idx] = int(val)
 
-        # LLDP 鄰居對照（名稱、系統描述、能力位元、Chassis MAC、管理 IP）
+        # LLDP 鄰居對照（名稱、對端埠號、系統描述、能力位元、Chassis MAC、管理 IP）
         lldp_by_port: dict[str, str] = {}
+        lldp_rem_port_by_port: dict[str, str] = {}
         lldp_desc_by_port: dict[str, str] = {}
         lldp_cap_by_port: dict[str, str] = {}
         lldp_mac_by_port: dict[str, str] = {}
@@ -306,6 +334,18 @@ class SnmpSwitchCollector(SwitchCollector):
                 loc_port = _resolve_lldp_port(segs[1])
                 if loc_port:
                     lldp_by_port[loc_port] = rem_name
+        for suffix, rport in lldp_rem_port.items():
+            segs = suffix.split(".")
+            if len(segs) >= 2 and rport:
+                loc_port = _resolve_lldp_port(segs[1])
+                if loc_port:
+                    lldp_rem_port_by_port[loc_port] = rport.strip()[:40]
+        for suffix, rpdesc in lldp_rem_pdesc.items():
+            segs = suffix.split(".")
+            if len(segs) >= 2 and rpdesc:
+                loc_port = _resolve_lldp_port(segs[1])
+                if loc_port and loc_port not in lldp_rem_port_by_port:
+                    lldp_rem_port_by_port[loc_port] = rpdesc.strip()[:40]
         for suffix, desc_val in lldp_desc.items():
             segs = suffix.split(".")
             if len(segs) >= 2 and desc_val:
@@ -363,8 +403,17 @@ class SnmpSwitchCollector(SwitchCollector):
             mac_addr, fdb_vlan = mac_by_if.get(if_idx, (None, None))
             if not mac_addr:
                 mac_addr = lldp_mac_by_port.get(port_name)
-            vlan_id = fdb_vlan or pvid_by_if.get(if_idx)
+            mac_set = macs_by_if.get(if_idx, set())
+            mac_count = len(mac_set) if mac_set else (1 if mac_addr else 0)
+            vlans_seen = set(vlans_by_if.get(if_idx, set()))
+            pvid_val = pvid_by_if.get(if_idx)
+            if pvid_val:
+                vlans_seen.add(pvid_val)
+            vlan_id = pvid_val or fdb_vlan
+            tagged_vlans_str = ",".join(str(v) for v in sorted(vlans_seen)) if len(vlans_seen) >= 2 else (str(vlan_id) if vlan_id else None)
+
             neighbor = lldp_by_port.get(port_name)
+            remote_port = lldp_rem_port_by_port.get(port_name)
             sys_desc = lldp_desc_by_port.get(port_name)
             cap_val = lldp_cap_by_port.get(port_name)
             if_alias = if_alias_map.get(if_idx, "").strip() or None
@@ -372,14 +421,34 @@ class SnmpSwitchCollector(SwitchCollector):
             p_tail = port_name.split("/")[-1]
             poe_status = poe_by_portnum.get(p_tail, "off")
 
+            is_switch_peer = has_switch_bridge_capability(cap_val) or any(
+                k in f"{neighbor or ''} {sys_desc or ''}".lower() for k in SWITCH_HINT_KEYWORDS
+            )
             if is_wireless_ap_candidate(neighbor=neighbor, sys_desc=sys_desc, if_alias=if_alias, cap_enabled=cap_val):
                 dev_type = "Wireless AP"
                 if not neighbor:
                     neighbor = if_alias or (f"AP-{mac_addr.replace(':', '')[-6:].upper()}" if mac_addr else None)
-            elif any(k in f"{neighbor or ''} {sys_desc or ''}".lower() for k in SWITCH_HINT_KEYWORDS):
+            elif is_switch_peer:
                 dev_type = "Switch"
             else:
                 dev_type = NetmikoSwitchCollector._classify_lldp(neighbor, poe_status)
+
+            # 自動判別埠位角色：ap / uplink / trunk / hub (單埠多 MAC 疑似接小型 Switch/Hub) / access
+            alias_low = (if_alias or "").lower()
+            if dev_type == "Wireless AP":
+                role_hint = "ap"
+            elif is_switch_peer or "uplink" in alias_low:
+                role_hint = "trunk" if (len(vlans_seen) >= 2 and "uplink" not in alias_low) else "uplink"
+            elif "trunk" in alias_low or (len(vlans_seen) >= 2 and dev_type not in ("IP Phone", "IP Phone + PC")):
+                role_hint = "trunk"
+            elif port_status == "up" and (
+                "hub" in alias_low
+                or (mac_count >= 2 and dev_type not in ("IP Phone", "IP Phone + PC"))
+                or mac_count >= 3
+            ):
+                role_hint = "hub"
+            else:
+                role_hint = "access"
 
             results.append(
                 PortTelemetry(
@@ -392,8 +461,12 @@ class SnmpSwitchCollector(SwitchCollector):
                     mac_address=mac_addr,
                     lldp_device_type=dev_type,
                     lldp_neighbor=neighbor,
+                    lldp_remote_port=remote_port,
                     lldp_sys_desc=sys_desc,
                     lldp_mgmt_ip=mgmt_ip,
+                    mac_count=mac_count,
+                    tagged_vlans=tagged_vlans_str,
+                    port_role_hint=role_hint,
                     poe_status=poe_status,
                     poe_watts=15.0 if (poe_status == "delivering" and dev_type == "Wireless AP") else (5.0 if poe_status == "delivering" else 0.0),
                 )

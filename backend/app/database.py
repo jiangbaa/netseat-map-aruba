@@ -157,6 +157,9 @@ CREATE TABLE IF NOT EXISTS active_bindings (
     crc_errors INTEGER DEFAULT 0,
     lldp_device_type TEXT,
     lldp_neighbor TEXT,
+    lldp_remote_port TEXT,
+    mac_count INTEGER DEFAULT 1,
+    tagged_vlans TEXT,
     poe_status TEXT DEFAULT 'off',
     poe_watts REAL DEFAULT 0.0,
     quarantined INTEGER DEFAULT 0,
@@ -311,6 +314,9 @@ class Database:
                 cur.execute("ALTER TABLE network_devices ADD COLUMN IF NOT EXISTS led_mode VARCHAR(16) DEFAULT 'normal'")
                 cur.execute("ALTER TABLE network_devices ADD COLUMN IF NOT EXISTS ap_vlan INTEGER")
                 cur.execute("ALTER TABLE network_devices ADD COLUMN IF NOT EXISTS ap_mac VARCHAR(32)")
+                cur.execute("ALTER TABLE active_bindings ADD COLUMN IF NOT EXISTS lldp_remote_port VARCHAR(40)")
+                cur.execute("ALTER TABLE active_bindings ADD COLUMN IF NOT EXISTS mac_count INTEGER DEFAULT 1")
+                cur.execute("ALTER TABLE active_bindings ADD COLUMN IF NOT EXISTS tagged_vlans VARCHAR(160)")
             return
         with self.connection() as conn:
             # 檢查是否為舊版結構，若是則升級重建 mock DB
@@ -319,7 +325,8 @@ class Database:
             }
             if "floorplans" in existing_tables:
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(network_devices)").fetchall()}
-                if "maintenance_expiry" not in cols or "snmp_version" not in cols or "led_mode" not in cols or "client_assets" not in existing_tables:
+                ab_cols = {r[1] for r in conn.execute("PRAGMA table_info(active_bindings)").fetchall()}
+                if "maintenance_expiry" not in cols or "snmp_version" not in cols or "led_mode" not in cols or "mac_count" not in ab_cols or "client_assets" not in existing_tables:
                     conn.execute("PRAGMA foreign_keys = OFF;")
                     for t in list(existing_tables):
                         if not t.startswith("sqlite_"):
