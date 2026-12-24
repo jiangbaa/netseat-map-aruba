@@ -34,11 +34,17 @@ from .models import (
     SystemSettingsUpdateRequest,
     TriggerScanRequest,
     VlanChangeRequest,
+    WirelessClientTraceRequest,
 )
 from .services.discovery_service import DiscoveryService
 from .services.dxf_converter import dxf_to_svg
 from .services.graylog_client import send_gelf_log
 from .services.webhook_alert import send_alert_webhook
+from .services.wireless_diag_service import (
+    WirelessDiagService,
+    build_diagnostic_commands,
+    normalize_mac,
+)
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
 UPLOAD_DIR = Path(settings.upload_dir)
@@ -103,6 +109,7 @@ LEFT JOIN active_bindings ab ON ab.switch_id = p.switch_id AND ab.switch_port = 
 FLOOR_ORDER = {"Area-A": 1, "Area-B": 2}
 
 discovery_service: DiscoveryService | None = None
+wireless_diag_service: WirelessDiagService | None = None
 
 
 def _now_iso() -> str:
@@ -156,10 +163,11 @@ async def _background_scanner_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global discovery_service
+    global discovery_service, wireless_diag_service
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     db.init_mock_sqlite_if_empty()
     discovery_service = DiscoveryService(db)
+    wireless_diag_service = WirelessDiagService(db, discovery_service)
     task = asyncio.create_task(_background_scanner_loop())
     try:
         yield
@@ -1218,6 +1226,47 @@ def exec_ap_ssh(ap_id: str, payload: ApSshExecRequest) -> dict[str, Any]:
             port=payload.port,
             username=payload.username,
             password=payload.password,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/aps/client-trace/commands")
+def preview_wireless_trace_commands(
+    mac: str = Query(..., description="終端 MAC Address"),
+    cli_profile: str = Query(default="instant", description="instant | controller"),
+    focus: str = Query(default="all", description="all | roaming | signal | disconnect"),
+) -> dict[str, Any]:
+    """依 MAC 與架構模式自動產生完整無線診斷 CLI 指令清單（可供預覽或一鍵複製）。"""
+    try:
+        norm = normalize_mac(mac)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "mac_address": norm,
+        "cli_profile": cli_profile,
+        "focus": focus,
+        "commands": build_diagnostic_commands(norm, cli_profile=cli_profile, focus=focus),
+    }
+
+
+@app.post("/api/aps/client-trace")
+def trace_wireless_client_by_mac(payload: WirelessClientTraceRequest) -> dict[str, Any]:
+    """輸入終端 MAC Address 一鍵自動查詢 AP 連線、訊號品質、跨 AP 漫遊切換與斷線原因。"""
+    assert wireless_diag_service is not None
+    try:
+        return wireless_diag_service.trace_client_by_mac(
+            mac_address=payload.mac_address,
+            scope=payload.scope,
+            floor=payload.floor,
+            ap_id=payload.ap_id,
+            controller_host=payload.controller_host,
+            cli_profile=payload.cli_profile,
+            focus=payload.focus,
+            port=payload.port,
+            username=payload.username,
+            password=payload.password,
+            operator=payload.operator,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -932,6 +932,139 @@
       return { status: 'success', ap_id: apId, mgmt_ip: ap.mgmt_ip, remote_executed: true, ssh_output: sshOut, message: `[靜態展示] 已於 ${apId} (${ap.mgmt_ip}) 執行 ${cmds.length} 行指令` };
     }
 
+    const normMacDemo = (raw) => {
+      const hex = String(raw || '').replace(/[^0-9a-fA-F]/g, '').toLowerCase();
+      if (hex.length !== 12) throw new Error('MAC Address 格式不正確，請輸入 12 碼十六進位（例如 aa:bb:cc:11:22:01）');
+      return hex.match(/.{2}/g).join(':');
+    };
+    const buildDemoTraceCmds = (mac, profile, focus) => {
+      const specs = profile === 'controller' ? [
+        { cmd: `show user-table mac ${mac}`, category: 'connection', purpose: '查詢控制器終端清單（所屬 AP、IP、SSID、連線時長）' },
+        { cmd: `show ap association client-mac ${mac}`, category: 'signal', purpose: '查詢目前關聯 AP、頻段、頻道與訊號品質' },
+        { cmd: `show ap client trail-info ${mac}`, category: 'roaming', purpose: '查詢跨 AP 漫遊切換歷史軌跡與原因' },
+        { cmd: `show ap debug client-stats ${mac}`, category: 'signal', purpose: '查詢封包重試率、速率分佈與 RSSI 統計' },
+        { cmd: `show ap debug auth-tracebuf mac ${mac}`, category: 'disconnect', purpose: '查詢 802.11 Auth / Assoc / Deauth / Disassoc 與 Reason Code' },
+        { cmd: 'show log wireless 80', category: 'log', purpose: '擷取近期無線日誌中與此 MAC 相關之漫遊與斷線紀錄' },
+      ] : [
+        { cmd: 'show clients', category: 'connection', purpose: '查詢目前連線終端總表（所屬 AP、IP、SSID、訊號與速率）' },
+        { cmd: 'show ap debug client-table', category: 'signal', purpose: '查詢 AP 端詳細無線終端表（SNR、RSSI、Retries、連線時長）' },
+        { cmd: `show ap debug client-stats ${mac}`, category: 'signal', purpose: '查詢即時 RSSI、速率分佈、重試次數與封包遺失統計' },
+        { cmd: `show ap debug auth-tracebuf mac ${mac}`, category: 'disconnect', purpose: '查詢 802.11 驗證、關聯、漫遊、Deauth/Disassoc 與斷線 Reason Code' },
+        { cmd: `show ap client trail-info ${mac}`, category: 'roaming', purpose: '查詢該 MAC 跨 AP 漫遊切換歷史軌跡' },
+        { cmd: 'show log wireless 80', category: 'log', purpose: '擷取近期無線日誌並自動篩選此 MAC 的漫遊 / 斷線紀錄' },
+      ];
+      if (focus === 'signal') return specs.filter(s => ['connection', 'signal'].includes(s.category));
+      if (focus === 'roaming') return specs.filter(s => ['connection', 'roaming', 'disconnect', 'log'].includes(s.category));
+      if (focus === 'disconnect') return specs.filter(s => ['connection', 'disconnect', 'log'].includes(s.category));
+      return specs;
+    };
+
+    if (cleanPath === '/api/aps/client-trace/commands' && method === 'GET') {
+      const qs = new URLSearchParams(path.split('?')[1] || '');
+      const qMac = qs.get('mac') || 'aa:bb:cc:11:22:01';
+      const mac = normMacDemo(qMac);
+      const profile = (qs.get('cli_profile') || 'instant').toLowerCase();
+      const focus = (qs.get('focus') || 'all').toLowerCase();
+      return { mac_address: mac, cli_profile: profile, focus, commands: buildDemoTraceCmds(mac, profile, focus) };
+    }
+
+    if (cleanPath === '/api/aps/client-trace' && method === 'POST') {
+      const mac = normMacDemo(body.mac_address);
+      const profile = (body.cli_profile || 'instant').toLowerCase();
+      const focus = (body.focus || 'all').toLowerCase();
+      const scope = (body.scope || 'all_aps').toLowerCase();
+      const cmdSpecs = buildDemoTraceCmds(mac, profile, focus);
+      const aps = store.devices.filter(d => d.device_role === 'wireless_ap');
+      const ap1 = aps[0] || { switch_id: 'AP-A-01', mgmt_ip: '10.0.60.11', floor: 'Area-A', parent_device_id: 'SW-ACC-A1', parent_port: '1/1/45' };
+      const ap2 = aps[1] || { switch_id: 'AP-A-02', mgmt_ip: '10.0.60.12', floor: 'Area-A', parent_device_id: 'SW-ACC-A1', parent_port: '1/1/46' };
+      const ap3 = aps[2] || ap1;
+      let scenario = 0;
+      if (mac === 'aa:bb:cc:11:22:01') scenario = 0;
+      else if (mac === 'aa:bb:cc:11:22:02') scenario = 1;
+      else if (mac === 'aa:bb:cc:11:22:03') scenario = 2;
+      else scenario = parseInt(mac.slice(-2), 16) % 3;
+
+      const tAgo = (m) => new Date(Date.now() - m * 60000).toTimeString().slice(0, 8);
+      if (scenario === 0) {
+        const timeline = [
+          { timestamp: tAgo(18), ap_id: ap1.switch_id, ap_ip: ap1.mgmt_ip, source: 'trail-info', event_type: 'assoc', event_label: '成功關聯 / 上線', severity: 'ok', reason_code: null, reason_text: null, reason_hint: null, rssi_dbm: -66, snr_db: 29, detail: `${ap1.switch_id} Assoc 5GHz Ch149 rssi=-66 snr=29` },
+          { timestamp: tAgo(14), ap_id: ap1.switch_id, ap_ip: ap1.mgmt_ip, source: 'auth-tracebuf', event_type: 'disconnect', event_label: '斷線 / 離站 (Deauth/Disassoc)', severity: 'warning', reason_code: 8, reason_text: '終端主動離站切換 AP (Disassoc Leaving BSS)', reason_hint: '終端主動觸發漫遊切換至另一顆 AP；若短時間內反覆出現即為乒乓漫遊', rssi_dbm: -74, snr_db: 21, detail: `disassoc ${mac} ${ap1.switch_id} STA leaving BSS roam reason=8 rssi=-74` },
+          { timestamp: tAgo(13), ap_id: ap2.switch_id, ap_ip: ap2.mgmt_ip, source: 'trail-info', event_type: 'roam', event_label: '跨 AP 漫遊切換 (Roam/Steer)', severity: 'warning', reason_code: null, reason_text: null, reason_hint: null, rssi_dbm: -72, snr_db: 23, detail: `${ap2.switch_id} Roam 5GHz Ch36 from ${ap1.switch_id} rssi=-72 snr=23` },
+          { timestamp: tAgo(9), ap_id: ap1.switch_id, ap_ip: ap1.mgmt_ip, source: 'trail-info', event_type: 'roam', event_label: '跨 AP 漫遊切換 (Roam/Steer)', severity: 'warning', reason_code: null, reason_text: null, reason_hint: null, rssi_dbm: -71, snr_db: 24, detail: `${ap1.switch_id} Roam 5GHz Ch149 STA-Roam rssi=-71 snr=24` },
+          { timestamp: tAgo(7), ap_id: ap2.switch_id, ap_ip: ap2.mgmt_ip, source: 'wireless-log', event_type: 'disconnect', event_label: '斷線 / 離站 (Deauth/Disassoc)', severity: 'critical', reason_code: 34, reason_text: '訊號過弱 / 遺失過多 ACK (Low ACK / Disassoc)', reason_hint: 'AP 連續未收到終端 ACK 回應而強制踢除，通常代表訊號嚴重衰減或同頻干擾', rssi_dbm: -75, snr_db: 20, detail: `Deauth from ${ap2.switch_id} client ${mac} reason=34 (low ack / weak signal rssi=-75)` },
+          { timestamp: tAgo(4), ap_id: ap1.switch_id, ap_ip: ap1.mgmt_ip, source: 'auth-tracebuf', event_type: 'assoc', event_label: '成功關聯 / 上線', severity: 'ok', reason_code: null, reason_text: null, reason_hint: null, rssi_dbm: -69, snr_db: 26, detail: `station-up ${mac} ${ap1.switch_id} wpa2-key complete rssi=-69 snr=26` },
+        ];
+        const roaming_path = [
+          { timestamp: tAgo(18), ap_id: ap1.switch_id, floor: ap1.floor, switch_id: ap1.parent_device_id, switch_port: ap1.parent_port, event_type: 'assoc', event_label: '初始連線', rssi_dbm: -66, snr_db: 29, reason_code: null },
+          { timestamp: tAgo(13), ap_id: ap2.switch_id, floor: ap2.floor, switch_id: ap2.parent_device_id, switch_port: ap2.parent_port, event_type: 'roam', event_label: '漫遊切換', rssi_dbm: -72, snr_db: 23, reason_code: 8 },
+          { timestamp: tAgo(9), ap_id: ap1.switch_id, floor: ap1.floor, switch_id: ap1.parent_device_id, switch_port: ap1.parent_port, event_type: 'roam', event_label: '跳回原 AP', rssi_dbm: -71, snr_db: 24, reason_code: null },
+          { timestamp: tAgo(7), ap_id: ap2.switch_id, floor: ap2.floor, switch_id: ap2.parent_device_id, switch_port: ap2.parent_port, event_type: 'disconnect', event_label: '低訊號斷線', rssi_dbm: -75, snr_db: 20, reason_code: 34 },
+          { timestamp: tAgo(4), ap_id: ap1.switch_id, floor: ap1.floor, switch_id: ap1.parent_device_id, switch_port: ap1.parent_port, event_type: 'current', event_label: '目前在線 AP', rssi_dbm: -69, snr_db: 26, reason_code: null },
+        ];
+        return {
+          mode: 'mock', mac_address: mac, cli_profile: profile, focus, scope, commands_template: cmdSpecs,
+          queried_targets_count: 2, reachable_targets_count: 2, needs_credentials: false,
+          summary: { associated: true, current_ap: ap1.switch_id, ap_switch_count: 4, unique_aps_touched: 2, is_ping_pong: true, disconnect_count: 2, event_count: timeline.length },
+          association: { ap_id: ap1.switch_id, ap_ip: ap1.mgmt_ip, floor: ap1.floor, switch_id: ap1.parent_device_id, switch_port: ap1.parent_port, client_ip: '10.0.60.142', ssid: 'Corp-WiFi', band: '5GHz', channel: '149+', rssi_dbm: -69, snr_db: 26, tx_rate_mbps: 433, rx_rate_mbps: 390, retry_pct: 23.0, vlan: 60, uptime: '00:04:12', signal_quality: 'fair', signal_label: '偏弱（易觸發漫遊）' },
+          local_asset: { emp_name: '範例同仁 A01', dept: '資訊維運組', seat_id: 'A-S01', floor: ap1.floor, hostname: 'NB-DEMO01', model: 'Enterprise Laptop' },
+          roaming_path, timeline,
+          diagnostics: [
+            { severity: 'critical', code: 'PING_PONG_ROAMING', title: `偵測到乒乓漫遊（Ping-Pong Roaming）：在 ${ap1.switch_id}, ${ap2.switch_id} 之間切換 4 次`, detail: `終端 ${mac} 在 18 分鐘內於兩顆 AP 間反覆跳動並伴隨 Reason 8 / 34 瞬斷。`, recommendation: '建議調降 2.4G Tx Power 並讓 5G 比 2.4G 高 6 dB、確認 ClientMatch 與 802.11k/v/r 漫遊設定，降低邊緣區重疊。' },
+            { severity: 'warning', code: 'HIGH_RETRY', title: '無線封包重試率偏高（23.0%）', detail: '重試率超過 20%，容易導致語音或視訊會議卡頓。', recommendation: '建議檢查 Ch149 與 Ch36 鄰近干擾與頻道利用率。' },
+          ],
+          per_ap_results: [
+            { ap_id: ap1.switch_id, ap_ip: ap1.mgmt_ip, status: 'ok', matched_client: true, commands: cmdSpecs.map(s => ({ ...s, has_error: false, matched_lines: [`${mac}  Corp-WiFi  ${ap1.switch_id}  Ch149+  RSSI -69dBm  SNR 26dB  Retry 23.0%`], output: `${ap1.switch_id}# ${s.cmd}\n${mac}  10.0.60.142  Corp-WiFi  ${ap1.switch_id}  Ch149+  RSSI -69dBm  SNR 26dB` })) },
+            { ap_id: ap2.switch_id, ap_ip: ap2.mgmt_ip, status: 'ok', matched_client: false, commands: cmdSpecs.slice(3, 5).map(s => ({ ...s, has_error: false, matched_lines: [`${tAgo(7)} deauth ${mac} ${ap2.switch_id} reason=34 low-ack rssi=-75`], output: `${ap2.switch_id}# ${s.cmd}\n${tAgo(13)} reassoc-req ${mac} from ${ap1.switch_id} rssi=-72\n${tAgo(7)} deauth ${mac} reason=34 low-ack rssi=-75` })) },
+          ],
+          queried_at: new Date().toISOString(),
+          message: `[靜態展示] 已自動執行 ${cmdSpecs.length} 道無線診斷指令：偵測到 ${mac} 在 ${ap1.switch_id} ↔ ${ap2.switch_id} 間發生乒乓漫遊與 2 筆斷線`,
+        };
+      }
+      if (scenario === 1) {
+        const timeline = [
+          { timestamp: tAgo(25), ap_id: ap2.switch_id, ap_ip: ap2.mgmt_ip, source: 'auth-tracebuf', event_type: 'disconnect', event_label: '斷線 / 離站 (Deauth/Disassoc)', severity: 'critical', reason_code: 4, reason_text: '閒置逾時斷線 (Inactivity / Ageout)', reason_hint: 'AP 長時間未收到終端回應（常見於訊號死角、省電休眠或封包嚴重遺失）', rssi_dbm: -81, snr_db: 14, detail: `deauth ${mac} ${ap2.switch_id} inactivity ageout reason=4 rssi=-81 snr=14` },
+          { timestamp: tAgo(24), ap_id: ap2.switch_id, ap_ip: ap2.mgmt_ip, source: 'auth-tracebuf', event_type: 'auth_fail', event_label: '驗證 / 交握異常', severity: 'critical', reason_code: 15, reason_text: '4-Way Handshake 金鑰交握逾時', reason_hint: '常見於訊號過弱導致 EAPOL 封包遺失，或 802.11r/PMF 相容性問題', rssi_dbm: -79, snr_db: 16, detail: `wpa2-key ${mac} ${ap2.switch_id} 4-way handshake timeout reason=15 rssi=-79` },
+          { timestamp: tAgo(22), ap_id: ap2.switch_id, ap_ip: ap2.mgmt_ip, source: 'auth-tracebuf', event_type: 'assoc', event_label: '成功關聯 / 上線', severity: 'ok', reason_code: null, reason_text: null, reason_hint: null, rssi_dbm: -78, snr_db: 17, detail: `station-up ${mac} ${ap2.switch_id} assoc-resp success rssi=-78 snr=17` },
+        ];
+        return {
+          mode: 'mock', mac_address: mac, cli_profile: profile, focus, scope, commands_template: cmdSpecs,
+          queried_targets_count: 2, reachable_targets_count: 2, needs_credentials: false,
+          summary: { associated: true, current_ap: ap2.switch_id, ap_switch_count: 0, unique_aps_touched: 1, is_ping_pong: false, disconnect_count: 2, event_count: timeline.length },
+          association: { ap_id: ap2.switch_id, ap_ip: ap2.mgmt_ip, floor: ap2.floor, switch_id: ap2.parent_device_id, switch_port: ap2.parent_port, client_ip: '10.0.60.158', ssid: 'Corp-WiFi', band: '2.4GHz', channel: '6', rssi_dbm: -78, snr_db: 17, tx_rate_mbps: 72, rx_rate_mbps: 54, retry_pct: 32.5, vlan: 60, uptime: '00:22:05', signal_quality: 'poor', signal_label: '過弱（易斷線 / 丟包）' },
+          local_asset: { emp_name: '範例同仁 A05', dept: '研發工程組', seat_id: 'A-S05', floor: ap2.floor, hostname: 'NB-DEMO02', model: 'Enterprise Laptop' },
+          roaming_path: [{ timestamp: tAgo(22), ap_id: ap2.switch_id, floor: ap2.floor, switch_id: ap2.parent_device_id, switch_port: ap2.parent_port, event_type: 'current', event_label: '弱訊號黏滯', rssi_dbm: -78, snr_db: 17, reason_code: 4 }],
+          timeline,
+          diagnostics: [
+            { severity: 'critical', code: 'WEAK_SIGNAL', title: '無線訊號過弱（RSSI -78 dBm / SNR 17 dB）', detail: `目前黏滯於 ${ap2.switch_id} 的 2.4GHz 頻道 6，低於 -74 dBm 警戒線。`, recommendation: '確認座位與 AP 遮擋物，建議啟用 Band Steering / 802.11v 協助導引至較近 AP 的 5GHz。' },
+            { severity: 'critical', code: 'HIGH_RETRY', title: '無線封包重試率過高（32.5%）', detail: '2.4GHz 頻道干擾加上訊號過弱造成 4-Way Handshake 逾時 (Reason 15) 與閒置斷線 (Reason 4)。', recommendation: '優先引導終端切至 5GHz，並檢查 Ch6 同頻干擾。' },
+          ],
+          per_ap_results: [
+            { ap_id: ap2.switch_id, ap_ip: ap2.mgmt_ip, status: 'ok', matched_client: true, commands: cmdSpecs.map(s => ({ ...s, has_error: false, matched_lines: [`${mac}  Corp-WiFi  ${ap2.switch_id}  Ch6(2.4G)  RSSI -78dBm  SNR 17dB  Retry 32.5%`], output: `${ap2.switch_id}# ${s.cmd}\n${mac}  10.0.60.158  Corp-WiFi  Ch6  RSSI -78dBm  SNR 17dB  Retry 32.5%` })) },
+          ],
+          queried_at: new Date().toISOString(),
+          message: `[靜態展示] 完成查詢：${mac} 目前連於 ${ap2.switch_id}，訊號過弱 (-78 dBm) 且近期有 2 筆斷線/交握逾時`,
+        };
+      }
+      const timeline = [
+        { timestamp: tAgo(45), ap_id: ap3.switch_id, ap_ip: ap3.mgmt_ip, source: 'auth-tracebuf', event_type: 'assoc', event_label: '成功關聯 / 上線', severity: 'ok', reason_code: null, reason_text: null, reason_hint: null, rssi_dbm: -54, snr_db: 41, detail: `station-up ${mac} ${ap3.switch_id} assoc-resp success rssi=-54 snr=41` },
+      ];
+      return {
+        mode: 'mock', mac_address: mac, cli_profile: profile, focus, scope, commands_template: cmdSpecs,
+        queried_targets_count: 1, reachable_targets_count: 1, needs_credentials: false,
+        summary: { associated: true, current_ap: ap3.switch_id, ap_switch_count: 0, unique_aps_touched: 1, is_ping_pong: false, disconnect_count: 0, event_count: 1 },
+        association: { ap_id: ap3.switch_id, ap_ip: ap3.mgmt_ip, floor: ap3.floor, switch_id: ap3.parent_device_id, switch_port: ap3.parent_port, client_ip: '10.0.60.175', ssid: 'Corp-WiFi', band: '5GHz', channel: '100E', rssi_dbm: -54, snr_db: 41, tx_rate_mbps: 866, rx_rate_mbps: 780, retry_pct: 3.2, vlan: 60, uptime: '00:45:10', signal_quality: 'excellent', signal_label: '極佳' },
+        local_asset: { emp_name: '範例同仁 B02', dept: '系統整合組', seat_id: 'B-S02', floor: ap3.floor, hostname: 'NB-DEMO03', model: 'Enterprise Laptop' },
+        roaming_path: [{ timestamp: tAgo(45), ap_id: ap3.switch_id, floor: ap3.floor, switch_id: ap3.parent_device_id, switch_port: ap3.parent_port, event_type: 'current', event_label: '穩定連線中', rssi_dbm: -54, snr_db: 41, reason_code: null }],
+        timeline,
+        diagnostics: [{ severity: 'ok', code: 'HEALTHY', title: `無線連線狀態穩定（目前連於 ${ap3.switch_id}）`, detail: '5GHz 訊號極佳（-54 dBm / SNR 41 dB），重試率僅 3.2%，無漫遊抖動或斷線事件。', recommendation: '目前連線正常，無需調整。' }],
+        per_ap_results: [
+          { ap_id: ap3.switch_id, ap_ip: ap3.mgmt_ip, status: 'ok', matched_client: true, commands: cmdSpecs.map(s => ({ ...s, has_error: false, matched_lines: [`${mac}  Corp-WiFi  ${ap3.switch_id}  Ch100E(5G)  RSSI -54dBm  SNR 41dB  Retry 3.2%`], output: `${ap3.switch_id}# ${s.cmd}\n${mac}  10.0.60.175  Corp-WiFi  Ch100E  RSSI -54dBm  SNR 41dB` })) },
+        ],
+        queried_at: new Date().toISOString(),
+        message: `[靜態展示] 完成查詢：${mac} 目前穩定連線於 ${ap3.switch_id}（5GHz / -54 dBm）`,
+      };
+    }
+
     throw new Error(`Unsupported static demo route: ${method} ${cleanPath}`);
   }
 

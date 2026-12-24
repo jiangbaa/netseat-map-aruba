@@ -470,3 +470,64 @@ tr.clickable { cursor: pointer; }
 .ap-arch-wrap { background: #f8fafc; padding: 12px; overflow-x: auto; border-bottom: 1px solid var(--border); }
 .ap-arch-svg { width: 100%; min-width: 960px; height: auto; display: block; }
 
+/* Wireless Client MAC Trace & Roaming Diagnostics */
+.mac-trace-bar {
+  padding: 12px 14px; background: var(--surface-alt); border-bottom: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 10px;
+}
+.mac-trace-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.mac-trace-lbl { display: block; font-size: 11px; font-weight: 700; color: var(--text-muted); margin-bottom: 4px; }
+.mac-trace-bar input[type="text"], .mac-trace-bar input[type="password"], .mac-trace-bar input[type="number"], .mac-trace-bar select {
+  width: 100%; padding: 6.5px 9px; border: 1px solid var(--border-strong); border-radius: 7px;
+  font-size: 12.5px; background: #fff; color: var(--text);
+}
+.mac-trace-creds {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  padding: 8px 10px; border-radius: 8px; background: #eff6ff; border: 1px dashed #93c5fd;
+}
+.mac-assoc-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin-bottom: 12px;
+}
+.mac-stat-card {
+  background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+}
+.mac-stat-k { font-size: 11px; color: var(--text-muted); font-weight: 600; }
+.mac-stat-v { font-size: 15px; font-weight: 800; margin-top: 3px; }
+.signal-meter {
+  height: 7px; border-radius: 999px; background: #e2e8f0; overflow: hidden; margin-top: 6px;
+}
+.signal-meter-fill { height: 100%; border-radius: 999px; transition: width .2s; }
+.roam-flow {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding: 10px 12px; border-radius: 8px; background: #f8fafc; border: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+.roam-hop {
+  display: inline-flex; flex-direction: column; gap: 2px; padding: 6px 10px;
+  border-radius: 8px; border: 1.5px solid #cbd5e1; background: #fff; font-size: 11.5px; min-width: 122px;
+}
+.roam-hop.hop-current { border-color: #2563eb; background: #eff6ff; }
+.roam-hop.hop-roam { border-color: #d97706; background: #fffbeb; }
+.roam-hop.hop-disconnect { border-color: #dc2626; background: #fef2f2; }
+.roam-arrow { font-size: 16px; color: #64748b; font-weight: 800; }
+.diag-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.diag-card {
+  border-radius: 8px; padding: 10px 12px; border: 1px solid var(--border); font-size: 12.5px;
+}
+.diag-card.sev-critical { background: #fef2f2; border-color: #fca5a5; color: #7f1d1d; }
+.diag-card.sev-warning { background: #fffbeb; border-color: #fcd34d; color: #78350f; }
+.diag-card.sev-ok { background: #f0fdf4; border-color: #86efac; color: #14532d; }
+.cli-cmd-card {
+  border: 1px solid #334155; border-radius: 8px; background: #0f172a; color: #e2e8f0;
+  margin-bottom: 8px; overflow: hidden;
+}
+.cli-cmd-head {
+  padding: 7px 11px; background: #1e293b; display: flex; flex-wrap: wrap;
+  justify-content: space-between; align-items: center; gap: 8px; font-size: 12px;
+}
+.cli-cmd-body {
+  padding: 8px 11px; font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap;
+  max-height: 220px; overflow-y: auto; color: #bef264;
+}
+
+
