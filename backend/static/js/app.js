@@ -2388,7 +2388,7 @@ function initEvents() {
   const runMacTrace = async () => {
     const macVal = document.getElementById('macTraceInput').value.trim();
     if (!macVal) {
-      showToast('請輸入欲查詢的終端 MAC Address（例如 aa:bb:cc:11:22:01）');
+      showToast('請輸入欲查詢的終端 MAC Address 或 IP 位址（例如 10.0.60.142 或 aa:bb:cc:11:22:01）');
       document.getElementById('macTraceInput').focus();
       return;
     }
@@ -2413,7 +2413,7 @@ function initEvents() {
     const wrap = document.getElementById('macTraceResultWrap');
     wrap.style.display = 'block';
     wrap.innerHTML = `<div style="padding:14px;border-radius:8px;background:#eff6ff;border:1px solid #bfdbfe;color:#1e40af;font-size:12.5px;">
-      ⏳ 正在自動連線無線 AP / 控制器並執行診斷指令集（查詢 MAC：<strong class="mono">${esc(macVal)}</strong>）...請稍候數秒
+      ⏳ 正在自動連線無線 AP / 控制器並執行診斷指令集（查詢目標：<strong class="mono">${esc(macVal)}</strong>，若為 IP 將自動反查 MAC）...請稍候數秒
     </div>`;
 
     try {
@@ -3066,11 +3066,14 @@ function renderMacCmdPreview(data) {
   if (!wrap || !data) return;
   const cmds = data.commands || [];
   const plainBundle = cmds.map(c => c.cmd).join('\n');
+  const targetLabel = data.resolved_from_ip
+    ? `IP: ${data.resolved_from_ip}${data.mac_address ? ` ➜ MAC: ${data.mac_address}` : '（執行時將即時向 AP 反查 MAC）'}`
+    : `MAC: ${data.mac_address || data.query_input || ''}`;
   wrap.style.display = 'block';
   wrap.innerHTML = `
     <div class="cli-cmd-card">
       <div class="cli-cmd-head">
-        <strong style="color:#38bdf8;">📋 自動產生之無線查詢指令組（MAC: ${esc(data.mac_address)} · ${data.cli_profile === 'controller' ? 'Mobility Controller AOS' : 'Instant AP / Virtual Controller'}）</strong>
+        <strong style="color:#38bdf8;">📋 自動產生之無線查詢指令組（${esc(targetLabel)} · ${data.cli_profile === 'controller' ? 'Mobility Controller AOS' : 'Instant AP / Virtual Controller'}）</strong>
         <div style="display:flex;gap:6px;">
           <button id="btnCopyMacCmds" class="btn btn-sm btn-primary">📄 一鍵複製全部指令</button>
           <button id="btnCloseMacTrace" class="btn btn-sm">✕ 關閉</button>
@@ -3284,7 +3287,7 @@ function renderMacTraceResult(res) {
                       <span style="color:#94a3b8;">${esc(c.error_msg || c.purpose || '')}</span>
                     </div>
                     ${c.matched_lines && c.matched_lines.length ? `
-                      <div style="font-size:11px;color:#fde68a;margin-bottom:4px;">關鍵符合行（含此 MAC）：</div>
+                      <div style="font-size:11px;color:#fde68a;margin-bottom:4px;">關鍵符合行（含此終端）：</div>
                       <pre class="cli-cmd-body" style="padding:5px 8px;background:#020617;border-radius:4px;margin:0 0 4px;">${esc(c.matched_lines.join('\n'))}</pre>
                     ` : ''}
                     <details>
@@ -3299,10 +3302,14 @@ function renderMacTraceResult(res) {
     </details>
   ` : '';
 
+  const resolvedHeader = res.resolved_from_ip
+    ? `<span class="status-chip chip-info" style="margin-right:4px;">IP ${esc(res.resolved_from_ip)}</span> ➜ <span class="mono" style="color:var(--primary);font-weight:800;">${esc(res.mac_address || '未反查到 MAC')}</span>`
+    : `<span class="mono" style="color:var(--primary);font-weight:800;">${esc(res.mac_address || res.query_input || '—')}</span>`;
+
   wrap.innerHTML = `
     <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--border);">
       <div style="font-size:12.5px;">
-        <strong>查詢對象：</strong><span class="mono" style="color:var(--primary);font-weight:800;">${esc(res.mac_address)}</span>
+        <strong>查詢對象：</strong>${resolvedHeader}
         <span class="status-chip ${sum.associated ? 'chip-normal' : 'chip-vacant'}" style="margin-left:6px;">
           ${sum.associated ? `在線 (${esc(sum.current_ap)})` : '目前未在線'}
         </span>
