@@ -44,6 +44,7 @@ from .services.wireless_diag_service import (
     WirelessDiagService,
     build_diagnostic_commands,
     normalize_mac,
+    parse_client_query,
 )
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
@@ -1233,30 +1234,39 @@ def exec_ap_ssh(ap_id: str, payload: ApSshExecRequest) -> dict[str, Any]:
 
 @app.get("/api/aps/client-trace/commands")
 def preview_wireless_trace_commands(
-    mac: str = Query(..., description="終端 MAC Address"),
+    mac: str = Query(..., description="終端 MAC Address 或 IPv4 位址"),
     cli_profile: str = Query(default="instant", description="instant | controller"),
     focus: str = Query(default="all", description="all | roaming | signal | disconnect"),
 ) -> dict[str, Any]:
-    """依 MAC 與架構模式自動產生完整無線診斷 CLI 指令清單（可供預覽或一鍵複製）。"""
+    """依 MAC 或 IP 與架構模式自動產生完整無線診斷 CLI 指令清單（可供預覽或一鍵複製）。"""
+    assert wireless_diag_service is not None
     try:
-        norm = normalize_mac(mac)
+        q_type, mac_colon, query_ip = parse_client_query(mac)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if q_type == "ip" and query_ip:
+        mac_colon = wireless_diag_service._resolve_mac_from_db_by_ip(query_ip)
     return {
-        "mac_address": norm,
+        "query_input": mac.strip(),
+        "query_type": q_type,
+        "resolved_from_ip": query_ip,
+        "mac_address": mac_colon,
         "cli_profile": cli_profile,
         "focus": focus,
-        "commands": build_diagnostic_commands(norm, cli_profile=cli_profile, focus=focus),
+        "commands": build_diagnostic_commands(mac_colon, cli_profile=cli_profile, focus=focus, ip_address=query_ip),
     }
 
 
 @app.post("/api/aps/client-trace")
 def trace_wireless_client_by_mac(payload: WirelessClientTraceRequest) -> dict[str, Any]:
-    """輸入終端 MAC Address 一鍵自動查詢 AP 連線、訊號品質、跨 AP 漫遊切換與斷線原因。"""
+    """輸入終端 MAC Address 或 IP 位址，一鍵自動查詢 AP 連線、訊號品質、跨 AP 漫遊切換與斷線原因。"""
     assert wireless_diag_service is not None
+    target_val = (payload.query or payload.mac_address or "").strip()
+    if not target_val:
+        raise HTTPException(status_code=400, detail="請輸入欲查詢的終端 MAC Address 或 IPv4 位址")
     try:
         return wireless_diag_service.trace_client_by_mac(
-            mac_address=payload.mac_address,
+            mac_address=target_val,
             scope=payload.scope,
             floor=payload.floor,
             ap_id=payload.ap_id,

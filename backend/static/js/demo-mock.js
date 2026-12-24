@@ -932,26 +932,41 @@
       return { status: 'success', ap_id: apId, mgmt_ip: ap.mgmt_ip, remote_executed: true, ssh_output: sshOut, message: `[靜態展示] 已於 ${apId} (${ap.mgmt_ip}) 執行 ${cmds.length} 行指令` };
     }
 
-    const normMacDemo = (raw) => {
-      const hex = String(raw || '').replace(/[^0-9a-fA-F]/g, '').toLowerCase();
-      if (hex.length !== 12) throw new Error('MAC Address 格式不正確，請輸入 12 碼十六進位（例如 aa:bb:cc:11:22:01）');
-      return hex.match(/.{2}/g).join(':');
+    const parseDemoClientQuery = (raw) => {
+      const txt = String(raw || '').trim();
+      const ipv4Re = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
+      if (ipv4Re.test(txt)) return { type: 'ip', ip: txt, mac: null };
+      const hex = txt.replace(/[^0-9a-fA-F]/g, '').toLowerCase();
+      if (hex.length === 12) return { type: 'mac', ip: null, mac: hex.match(/.{2}/g).join(':') };
+      throw new Error('格式不正確：請輸入有效 MAC Address（例如 aa:bb:cc:11:22:01）或 IPv4 位址（例如 10.0.60.142）');
     };
-    const buildDemoTraceCmds = (mac, profile, focus) => {
+    const resolveDemoIpToMac = (ip) => {
+      const fixed = { '10.0.60.142': 'aa:bb:cc:11:22:01', '10.0.60.158': 'aa:bb:cc:11:22:02', '10.0.60.175': 'aa:bb:cc:11:22:03' };
+      if (fixed[ip]) return fixed[ip];
+      const b = store.bindings.find(x => x.ip_address === ip && x.mac_address);
+      if (b) return String(b.mac_address).toLowerCase();
+      const c = store.clientAssets.find(x => x.ip_address === ip && x.mac_address);
+      if (c) return String(c.mac_address).toLowerCase();
+      const parts = ip.split('.').map(n => Number(n).toString(16).padStart(2, '0'));
+      return `aa:bb:${parts[0]}:${parts[1]}:${parts[2]}:${parts[3]}`;
+    };
+    const buildDemoTraceCmds = (mac, profile, focus, ip = null) => {
+      const macArg = mac || '<CLIENT_MAC>';
       const specs = profile === 'controller' ? [
-        { cmd: `show user-table mac ${mac}`, category: 'connection', purpose: '查詢控制器終端清單（所屬 AP、IP、SSID、連線時長）' },
-        { cmd: `show ap association client-mac ${mac}`, category: 'signal', purpose: '查詢目前關聯 AP、頻段、頻道與訊號品質' },
-        { cmd: `show ap client trail-info ${mac}`, category: 'roaming', purpose: '查詢跨 AP 漫遊切換歷史軌跡與原因' },
-        { cmd: `show ap debug client-stats ${mac}`, category: 'signal', purpose: '查詢封包重試率、速率分佈與 RSSI 統計' },
-        { cmd: `show ap debug auth-tracebuf mac ${mac}`, category: 'disconnect', purpose: '查詢 802.11 Auth / Assoc / Deauth / Disassoc 與 Reason Code' },
-        { cmd: 'show log wireless 80', category: 'log', purpose: '擷取近期無線日誌中與此 MAC 相關之漫遊與斷線紀錄' },
+        ...(ip ? [{ cmd: `show user-table ip ${ip}`, category: 'connection', purpose: `透過終端 IP (${ip}) 反查目前關聯之 AP、MAC、SSID 與角色` }] : []),
+        { cmd: `show user-table mac ${macArg}`, category: 'connection', purpose: '查詢控制器終端清單（所屬 AP、IP、SSID、連線時長）' },
+        { cmd: `show ap association client-mac ${macArg}`, category: 'signal', purpose: '查詢目前關聯 AP、頻段、頻道與訊號品質' },
+        { cmd: `show ap client trail-info ${macArg}`, category: 'roaming', purpose: '查詢跨 AP 漫遊切換歷史軌跡與原因' },
+        { cmd: `show ap debug client-stats ${macArg}`, category: 'signal', purpose: '查詢封包重試率、速率分佈與 RSSI 統計' },
+        { cmd: `show ap debug auth-tracebuf mac ${macArg}`, category: 'disconnect', purpose: '查詢 802.11 Auth / Assoc / Deauth / Disassoc 與 Reason Code' },
+        { cmd: 'show log wireless 80', category: 'log', purpose: '擷取近期無線日誌中與此終端相關之漫遊與斷線紀錄' },
       ] : [
-        { cmd: 'show clients', category: 'connection', purpose: '查詢目前連線終端總表（所屬 AP、IP、SSID、訊號與速率）' },
+        { cmd: 'show clients', category: 'connection', purpose: ip ? `查詢目前連線終端總表（以 IP ${ip} 自動反查 MAC、所屬 AP、訊號與速率）` : '查詢目前連線終端總表（所屬 AP、IP、SSID、訊號與速率）' },
         { cmd: 'show ap debug client-table', category: 'signal', purpose: '查詢 AP 端詳細無線終端表（SNR、RSSI、Retries、連線時長）' },
-        { cmd: `show ap debug client-stats ${mac}`, category: 'signal', purpose: '查詢即時 RSSI、速率分佈、重試次數與封包遺失統計' },
-        { cmd: `show ap debug auth-tracebuf mac ${mac}`, category: 'disconnect', purpose: '查詢 802.11 驗證、關聯、漫遊、Deauth/Disassoc 與斷線 Reason Code' },
-        { cmd: `show ap client trail-info ${mac}`, category: 'roaming', purpose: '查詢該 MAC 跨 AP 漫遊切換歷史軌跡' },
-        { cmd: 'show log wireless 80', category: 'log', purpose: '擷取近期無線日誌並自動篩選此 MAC 的漫遊 / 斷線紀錄' },
+        { cmd: `show ap debug client-stats ${macArg}`, category: 'signal', purpose: '查詢即時 RSSI、速率分佈、重試次數與封包遺失統計' },
+        { cmd: `show ap debug auth-tracebuf mac ${macArg}`, category: 'disconnect', purpose: '查詢 802.11 驗證、關聯、漫遊、Deauth/Disassoc 與斷線 Reason Code' },
+        { cmd: `show ap client trail-info ${macArg}`, category: 'roaming', purpose: '查詢該 MAC 跨 AP 漫遊切換歷史軌跡' },
+        { cmd: 'show log wireless 80', category: 'log', purpose: '擷取近期無線日誌並自動篩選此終端的漫遊 / 斷線紀錄' },
       ];
       if (focus === 'signal') return specs.filter(s => ['connection', 'signal'].includes(s.category));
       if (focus === 'roaming') return specs.filter(s => ['connection', 'roaming', 'disconnect', 'log'].includes(s.category));
@@ -961,19 +976,23 @@
 
     if (cleanPath === '/api/aps/client-trace/commands' && method === 'GET') {
       const qs = new URLSearchParams(path.split('?')[1] || '');
-      const qMac = qs.get('mac') || 'aa:bb:cc:11:22:01';
-      const mac = normMacDemo(qMac);
+      const rawQ = qs.get('mac') || 'aa:bb:cc:11:22:01';
+      const parsed = parseDemoClientQuery(rawQ);
+      const mac = parsed.type === 'ip' ? resolveDemoIpToMac(parsed.ip) : parsed.mac;
       const profile = (qs.get('cli_profile') || 'instant').toLowerCase();
       const focus = (qs.get('focus') || 'all').toLowerCase();
-      return { mac_address: mac, cli_profile: profile, focus, commands: buildDemoTraceCmds(mac, profile, focus) };
+      return { query_input: rawQ, query_type: parsed.type, resolved_from_ip: parsed.ip, mac_address: mac, cli_profile: profile, focus, commands: buildDemoTraceCmds(mac, profile, focus, parsed.ip) };
     }
 
     if (cleanPath === '/api/aps/client-trace' && method === 'POST') {
-      const mac = normMacDemo(body.mac_address);
+      const rawQ = body.query || body.mac_address;
+      const parsed = parseDemoClientQuery(rawQ);
+      const queryIp = parsed.ip;
+      const mac = parsed.type === 'ip' ? resolveDemoIpToMac(queryIp) : parsed.mac;
       const profile = (body.cli_profile || 'instant').toLowerCase();
       const focus = (body.focus || 'all').toLowerCase();
       const scope = (body.scope || 'all_aps').toLowerCase();
-      const cmdSpecs = buildDemoTraceCmds(mac, profile, focus);
+      const cmdSpecs = buildDemoTraceCmds(mac, profile, focus, queryIp);
       const aps = store.devices.filter(d => d.device_role === 'wireless_ap');
       const ap1 = aps[0] || { switch_id: 'AP-A-01', mgmt_ip: '10.0.60.11', floor: 'Area-A', parent_device_id: 'SW-ACC-A1', parent_port: '1/1/45' };
       const ap2 = aps[1] || { switch_id: 'AP-A-02', mgmt_ip: '10.0.60.12', floor: 'Area-A', parent_device_id: 'SW-ACC-A1', parent_port: '1/1/46' };
@@ -985,6 +1004,16 @@
       else scenario = parseInt(mac.slice(-2), 16) % 3;
 
       const tAgo = (m) => new Date(Date.now() - m * 60000).toTimeString().slice(0, 8);
+      const ipNote = queryIp ? `（由 IP ${queryIp} 自動反查 MAC ${mac}）` : '';
+      const wrapMeta = (obj) => {
+        obj.query_input = rawQ;
+        obj.query_type = parsed.type;
+        obj.resolved_from_ip = queryIp;
+        obj.resolution_source = queryIp ? 'mock_ip_lookup' : null;
+        if (queryIp && obj.association) obj.association.client_ip = queryIp;
+        if (ipNote) obj.message = `${obj.message} ${ipNote}`;
+        return obj;
+      };
       if (scenario === 0) {
         const timeline = [
           { timestamp: tAgo(18), ap_id: ap1.switch_id, ap_ip: ap1.mgmt_ip, source: 'trail-info', event_type: 'assoc', event_label: '成功關聯 / 上線', severity: 'ok', reason_code: null, reason_text: null, reason_hint: null, rssi_dbm: -66, snr_db: 29, detail: `${ap1.switch_id} Assoc 5GHz Ch149 rssi=-66 snr=29` },
@@ -1001,7 +1030,7 @@
           { timestamp: tAgo(7), ap_id: ap2.switch_id, floor: ap2.floor, switch_id: ap2.parent_device_id, switch_port: ap2.parent_port, event_type: 'disconnect', event_label: '低訊號斷線', rssi_dbm: -75, snr_db: 20, reason_code: 34 },
           { timestamp: tAgo(4), ap_id: ap1.switch_id, floor: ap1.floor, switch_id: ap1.parent_device_id, switch_port: ap1.parent_port, event_type: 'current', event_label: '目前在線 AP', rssi_dbm: -69, snr_db: 26, reason_code: null },
         ];
-        return {
+        return wrapMeta({
           mode: 'mock', mac_address: mac, cli_profile: profile, focus, scope, commands_template: cmdSpecs,
           queried_targets_count: 2, reachable_targets_count: 2, needs_credentials: false,
           summary: { associated: true, current_ap: ap1.switch_id, ap_switch_count: 4, unique_aps_touched: 2, is_ping_pong: true, disconnect_count: 2, event_count: timeline.length },
@@ -1018,7 +1047,7 @@
           ],
           queried_at: new Date().toISOString(),
           message: `[靜態展示] 已自動執行 ${cmdSpecs.length} 道無線診斷指令：偵測到 ${mac} 在 ${ap1.switch_id} ↔ ${ap2.switch_id} 間發生乒乓漫遊與 2 筆斷線`,
-        };
+        });
       }
       if (scenario === 1) {
         const timeline = [
@@ -1026,7 +1055,7 @@
           { timestamp: tAgo(24), ap_id: ap2.switch_id, ap_ip: ap2.mgmt_ip, source: 'auth-tracebuf', event_type: 'auth_fail', event_label: '驗證 / 交握異常', severity: 'critical', reason_code: 15, reason_text: '4-Way Handshake 金鑰交握逾時', reason_hint: '常見於訊號過弱導致 EAPOL 封包遺失，或 802.11r/PMF 相容性問題', rssi_dbm: -79, snr_db: 16, detail: `wpa2-key ${mac} ${ap2.switch_id} 4-way handshake timeout reason=15 rssi=-79` },
           { timestamp: tAgo(22), ap_id: ap2.switch_id, ap_ip: ap2.mgmt_ip, source: 'auth-tracebuf', event_type: 'assoc', event_label: '成功關聯 / 上線', severity: 'ok', reason_code: null, reason_text: null, reason_hint: null, rssi_dbm: -78, snr_db: 17, detail: `station-up ${mac} ${ap2.switch_id} assoc-resp success rssi=-78 snr=17` },
         ];
-        return {
+        return wrapMeta({
           mode: 'mock', mac_address: mac, cli_profile: profile, focus, scope, commands_template: cmdSpecs,
           queried_targets_count: 2, reachable_targets_count: 2, needs_credentials: false,
           summary: { associated: true, current_ap: ap2.switch_id, ap_switch_count: 0, unique_aps_touched: 1, is_ping_pong: false, disconnect_count: 2, event_count: timeline.length },
@@ -1043,12 +1072,12 @@
           ],
           queried_at: new Date().toISOString(),
           message: `[靜態展示] 完成查詢：${mac} 目前連於 ${ap2.switch_id}，訊號過弱 (-78 dBm) 且近期有 2 筆斷線/交握逾時`,
-        };
+        });
       }
       const timeline = [
         { timestamp: tAgo(45), ap_id: ap3.switch_id, ap_ip: ap3.mgmt_ip, source: 'auth-tracebuf', event_type: 'assoc', event_label: '成功關聯 / 上線', severity: 'ok', reason_code: null, reason_text: null, reason_hint: null, rssi_dbm: -54, snr_db: 41, detail: `station-up ${mac} ${ap3.switch_id} assoc-resp success rssi=-54 snr=41` },
       ];
-      return {
+      return wrapMeta({
         mode: 'mock', mac_address: mac, cli_profile: profile, focus, scope, commands_template: cmdSpecs,
         queried_targets_count: 1, reachable_targets_count: 1, needs_credentials: false,
         summary: { associated: true, current_ap: ap3.switch_id, ap_switch_count: 0, unique_aps_touched: 1, is_ping_pong: false, disconnect_count: 0, event_count: 1 },
@@ -1062,7 +1091,7 @@
         ],
         queried_at: new Date().toISOString(),
         message: `[靜態展示] 完成查詢：${mac} 目前穩定連線於 ${ap3.switch_id}（5GHz / -54 dBm）`,
-      };
+      });
     }
 
     throw new Error(`Unsupported static demo route: ${method} ${cleanPath}`);

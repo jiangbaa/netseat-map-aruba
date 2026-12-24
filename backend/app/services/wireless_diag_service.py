@@ -13,6 +13,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 import hashlib
+import ipaddress
 import re
 import time
 from typing import Any
@@ -49,6 +50,45 @@ def normalize_mac(raw: str) -> str:
     return ":".join(cleaned[i : i + 2] for i in range(0, 12, 2))
 
 
+def parse_client_query(raw: str) -> tuple[str, str | None, str | None]:
+    """解析使用者輸入：自動辨識為 IPv4 位址或 MAC Address，回傳 (query_type, mac_colon, ip_str)。"""
+    text = (raw or "").strip()
+    if not text:
+        raise ValueError("請輸入欲查詢的終端 MAC Address 或 IPv4 位址")
+    try:
+        ip_obj = ipaddress.IPv4Address(text)
+        return ("ip", None, str(ip_obj))
+    except ValueError:
+        pass
+    try:
+        mac_colon = normalize_mac(text)
+        return ("mac", mac_colon, None)
+    except ValueError as exc:
+        raise ValueError(
+            "查詢格式不正確：請輸入有效的 MAC Address（例如 aa:bb:cc:11:22:01）或 IPv4 位址（例如 10.0.60.142）"
+        ) from exc
+
+
+def extract_mac_for_ip(ip_str: str, cli_output: str) -> str | None:
+    """從 show clients / show user-table / show arp 輸出中，找出與指定 IP 同一行的終端 MAC Address。"""
+    if not ip_str or not cli_output:
+        return None
+    ip_pat = re.compile(rf"(?<!\d){re.escape(ip_str)}(?!\d)")
+    mac_pat = re.compile(
+        r"\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b|\b(?:[0-9a-fA-F]{4}\.){2}[0-9a-fA-F]{4}\b"
+    )
+    for line in cli_output.splitlines():
+        if not ip_pat.search(line):
+            continue
+        m = mac_pat.search(line)
+        if m:
+            try:
+                return normalize_mac(m.group(0))
+            except ValueError:
+                continue
+    return None
+
+
 def mac_variants(mac_colon: str) -> list[str]:
     """回傳冒號、連字號、點分與無分隔 4 種 MAC 表現形式，供各廠牌 CLI 輸出比對。"""
     hex12 = mac_colon.replace(":", "").lower()
@@ -79,54 +119,71 @@ def classify_signal(rssi_dbm: int | None, snr_db: int | None) -> tuple[str, str]
 
 
 def build_diagnostic_commands(
-    mac_colon: str,
+    mac_colon: str | None,
     cli_profile: str = "instant",
     focus: str = "all",
+    ip_address: str | None = None,
 ) -> list[dict[str, str]]:
-    """依無線架構模式（Instant AP/VC 或 Controller AOS）自動產生診斷 CLI 指令組。"""
+    """依無線架構模式（Instant AP/VC 或 Controller AOS）自動產生診斷 CLI 指令組，支援 MAC 與 IP 查詢。"""
     prof = (cli_profile or "instant").strip().lower()
     foc = (focus or "all").strip().lower()
+    mac_arg = mac_colon or "<CLIENT_MAC>"
 
     if prof == "controller":
-        specs = [
-            {
-                "cmd": f"show user-table mac {mac_colon}",
-                "category": "connection",
-                "purpose": "查詢控制器終端清單（目前所屬 AP、IP、SSID、角色與連線時長）",
-            },
-            {
-                "cmd": f"show ap association client-mac {mac_colon}",
-                "category": "signal",
-                "purpose": "查詢終端目前關聯 AP、頻段、頻道、SNR/RSSI 與連線狀態",
-            },
-            {
-                "cmd": f"show ap client trail-info {mac_colon}",
-                "category": "roaming",
-                "purpose": "查詢終端跨 AP 漫遊切換歷史軌跡、時間點與切換原因",
-            },
-            {
-                "cmd": f"show ap debug client-stats {mac_colon}",
-                "category": "signal",
-                "purpose": "查詢封包統計、Rx/Tx 重試率、錯誤封包與訊號品質指標",
-            },
-            {
-                "cmd": f"show ap debug auth-tracebuf mac {mac_colon}",
-                "category": "disconnect",
-                "purpose": "查詢 802.11 Auth / Assoc / Reassoc / Deauth / Disassoc 與 Reason Code",
-            },
-            {
-                "cmd": "show log wireless 80",
-                "category": "log",
-                "purpose": "擷取近期無線日誌中與該 MAC 相關的漫遊、斷線與 ClientMatch 紀錄",
-            },
-        ]
+        specs: list[dict[str, str]] = []
+        if ip_address:
+            specs.append(
+                {
+                    "cmd": f"show user-table ip {ip_address}",
+                    "category": "connection",
+                    "purpose": f"透過終端 IP ({ip_address}) 反查目前關聯之 AP、MAC、SSID 與角色",
+                }
+            )
+        specs.extend(
+            [
+                {
+                    "cmd": f"show user-table mac {mac_arg}",
+                    "category": "connection",
+                    "purpose": "查詢控制器終端清單（目前所屬 AP、IP、SSID、角色與連線時長）",
+                },
+                {
+                    "cmd": f"show ap association client-mac {mac_arg}",
+                    "category": "signal",
+                    "purpose": "查詢終端目前關聯 AP、頻段、頻道、SNR/RSSI 與連線狀態",
+                },
+                {
+                    "cmd": f"show ap client trail-info {mac_arg}",
+                    "category": "roaming",
+                    "purpose": "查詢終端跨 AP 漫遊切換歷史軌跡、時間點與切換原因",
+                },
+                {
+                    "cmd": f"show ap debug client-stats {mac_arg}",
+                    "category": "signal",
+                    "purpose": "查詢封包統計、Rx/Tx 重試率、錯誤封包與訊號品質指標",
+                },
+                {
+                    "cmd": f"show ap debug auth-tracebuf mac {mac_arg}",
+                    "category": "disconnect",
+                    "purpose": "查詢 802.11 Auth / Assoc / Reassoc / Deauth / Disassoc 與 Reason Code",
+                },
+                {
+                    "cmd": "show log wireless 80",
+                    "category": "log",
+                    "purpose": "擷取近期無線日誌中與該終端相關的漫遊、斷線與 ClientMatch 紀錄",
+                },
+            ]
+        )
     else:
         # 預設 Instant AP / Virtual Controller CLI（免逐台手動挑 AP、指令一次撈齊）
         specs = [
             {
                 "cmd": "show clients",
                 "category": "connection",
-                "purpose": "查詢目前連線終端總表（所屬 AP、IP、SSID、Signal/SNR、速率與頻道）",
+                "purpose": (
+                    f"查詢目前連線終端總表（自動以 IP {ip_address} 反查 MAC、所屬 AP、SSID、訊號與速率）"
+                    if ip_address
+                    else "查詢目前連線終端總表（所屬 AP、IP、SSID、Signal/SNR、速率與頻道）"
+                ),
             },
             {
                 "cmd": "show ap debug client-table",
@@ -134,24 +191,24 @@ def build_diagnostic_commands(
                 "purpose": "查詢詳細無線終端表（SNR、RSSI、Tx/Rx、Retries、連線與閒置時間）",
             },
             {
-                "cmd": f"show ap debug client-stats {mac_colon}",
+                "cmd": f"show ap debug client-stats {mac_arg}",
                 "category": "signal",
                 "purpose": "查詢該 MAC 的即時 RSSI、速率分佈、重試次數與封包遺失統計",
             },
             {
-                "cmd": f"show ap debug auth-tracebuf mac {mac_colon}",
+                "cmd": f"show ap debug auth-tracebuf mac {mac_arg}",
                 "category": "disconnect",
                 "purpose": "查詢 802.11 驗證、關聯、漫遊、Deauth/Disassoc 與斷線 Reason Code",
             },
             {
-                "cmd": f"show ap client trail-info {mac_colon}",
+                "cmd": f"show ap client trail-info {mac_arg}",
                 "category": "roaming",
                 "purpose": "查詢該 MAC 跨 AP 漫遊切換歷史軌跡（若韌體版本支援）",
             },
             {
                 "cmd": "show log wireless 80",
                 "category": "log",
-                "purpose": "擷取近期無線日誌並自動篩選此 MAC 的漫遊 / 斷線 / 訊號異常紀錄",
+                "purpose": "擷取近期無線日誌並自動篩選此終端的漫遊 / 斷線 / 訊號異常紀錄",
             },
         ]
 
@@ -1130,8 +1187,30 @@ class WirelessDiagService:
             "message": f"[模擬展示模式] 已自動執行 {len(cmd_specs)} 道無線診斷指令並完成 {mac_colon} 跨 AP 漫遊與訊號分析",
         }
 
+    def _resolve_mac_from_db_by_ip(self, ip_str: str) -> str | None:
+        """先從本地資料庫 active_bindings / client_assets 反查此 IP 對應之 MAC Address。"""
+        row = self.db.fetch_one(
+            "SELECT mac_address FROM active_bindings WHERE ip_address = ? AND COALESCE(mac_address, '') != '' LIMIT 1",
+            (ip_str,),
+        )
+        if row and row.get("mac_address"):
+            try:
+                return normalize_mac(str(row["mac_address"]))
+            except ValueError:
+                pass
+        row2 = self.db.fetch_one(
+            "SELECT mac_address FROM client_assets WHERE ip_address = ? AND COALESCE(mac_address, '') != '' LIMIT 1",
+            (ip_str,),
+        )
+        if row2 and row2.get("mac_address"):
+            try:
+                return normalize_mac(str(row2["mac_address"]))
+            except ValueError:
+                pass
+        return None
+
     # ------------------------------------------------------------------
-    # 主入口：透過 MAC 一鍵自動撈取無線 AP 訊號 / 漫遊 / 斷線資訊
+    # 主入口：透過 MAC 或 IP 一鍵自動撈取無線 AP 訊號 / 漫遊 / 斷線資訊
     # ------------------------------------------------------------------
     def trace_client_by_mac(
         self,
@@ -1148,12 +1227,12 @@ class WirelessDiagService:
         password: str | None = None,
         operator: str = "it-admin",
     ) -> dict[str, Any]:
-        mac_colon = normalize_mac(mac_address)
+        query_raw = (mac_address or "").strip()
+        q_type, mac_colon, query_ip = parse_client_query(query_raw)
         norm_scope = (scope or "all_aps").strip().lower()
         norm_profile = (cli_profile or "instant").strip().lower()
         if norm_profile not in ("instant", "controller"):
             norm_profile = "instant"
-        cmd_specs = build_diagnostic_commands(mac_colon, cli_profile=norm_profile, focus=focus)
 
         aps = self.db.fetch_all(
             """
@@ -1173,8 +1252,34 @@ class WirelessDiagService:
             if a.get("hostname"):
                 ap_meta_map[a["hostname"]] = a
 
+        resolution_source: str | None = None
+
         if settings.is_mock:
-            return self._build_mock_trace(mac_colon, norm_profile, focus, norm_scope, aps, ap_meta_map, cmd_specs)
+            if q_type == "ip" and query_ip:
+                demo_ip_map = {
+                    "10.0.60.142": "aa:bb:cc:11:22:01",
+                    "10.0.60.158": "aa:bb:cc:11:22:02",
+                    "10.0.60.175": "aa:bb:cc:11:22:03",
+                }
+                mac_colon = demo_ip_map.get(query_ip) or self._resolve_mac_from_db_by_ip(query_ip)
+                if not mac_colon:
+                    digest = hashlib.md5(query_ip.encode()).hexdigest()
+                    mac_colon = f"aa:bb:cc:{digest[0:2]}:{digest[2:4]}:{digest[4:6]}"
+                resolution_source = "mock_ip_lookup"
+            assert mac_colon is not None
+            cmd_specs = build_diagnostic_commands(mac_colon, cli_profile=norm_profile, focus=focus, ip_address=query_ip)
+            res = self._build_mock_trace(mac_colon, norm_profile, focus, norm_scope, aps, ap_meta_map, cmd_specs)
+            res["query_input"] = query_raw
+            res["query_type"] = q_type
+            res["resolved_from_ip"] = query_ip
+            res["resolution_source"] = resolution_source
+            if query_ip and res.get("association"):
+                res["association"]["client_ip"] = query_ip
+                res["message"] = (
+                    f"[模擬展示模式] 已透過 IP {query_ip} 自動反查 MAC {mac_colon}，"
+                    f"並執行 {len(cmd_specs)} 道無線診斷指令完成跨 AP 漫遊與訊號分析"
+                )
+            return res
 
         # 正式內網模式：決定要 SSH 連線的目標清單（單一控制器/VC 或 多台 AP 平行查詢）
         targets: list[tuple[str, str]] = []  # (label_id, ip)
@@ -1202,12 +1307,25 @@ class WirelessDiagService:
                 for a in filtered_aps[:24]:  # 單次最多平行查詢 24 台 AP，確保回應迅速
                     targets.append((a["switch_id"], str(a["mgmt_ip"])))
 
+        # 若輸入為 IP，先嘗試從本地資料庫快速比對已知 MAC（若無，稍後透過即時 SSH 向 AP/控制器反查）
+        if q_type == "ip" and query_ip:
+            db_mac = self._resolve_mac_from_db_by_ip(query_ip)
+            if db_mac:
+                mac_colon = db_mac
+                resolution_source = "local_db"
+
+        cmd_specs = build_diagnostic_commands(mac_colon, cli_profile=norm_profile, focus=focus, ip_address=query_ip)
+
         ssh_user = (username or "").strip() or settings.ap_ssh_username.strip()
         ssh_pass = password if (password is not None and password != "") else settings.ap_ssh_password
 
         if not targets:
             return {
                 "mode": "production",
+                "query_input": query_raw,
+                "query_type": q_type,
+                "resolved_from_ip": query_ip,
+                "resolution_source": resolution_source,
                 "mac_address": mac_colon,
                 "cli_profile": norm_profile,
                 "focus": focus,
@@ -1226,7 +1344,7 @@ class WirelessDiagService:
                     "event_count": 0,
                 },
                 "association": None,
-                "local_asset": self._lookup_local_asset(mac_colon),
+                "local_asset": self._lookup_local_asset(mac_colon) if mac_colon else None,
                 "roaming_path": [],
                 "timeline": [],
                 "diagnostics": [
@@ -1246,6 +1364,10 @@ class WirelessDiagService:
         if not ssh_user or not ssh_pass:
             return {
                 "mode": "production",
+                "query_input": query_raw,
+                "query_type": q_type,
+                "resolved_from_ip": query_ip,
+                "resolution_source": resolution_source,
                 "mac_address": mac_colon,
                 "cli_profile": norm_profile,
                 "focus": focus,
@@ -1264,7 +1386,7 @@ class WirelessDiagService:
                     "event_count": 0,
                 },
                 "association": None,
-                "local_asset": self._lookup_local_asset(mac_colon),
+                "local_asset": self._lookup_local_asset(mac_colon) if mac_colon else None,
                 "roaming_path": [],
                 "timeline": [],
                 "diagnostics": [
@@ -1272,7 +1394,7 @@ class WirelessDiagService:
                         "severity": "warning",
                         "code": "NEEDS_CREDENTIALS",
                         "title": "請輸入 AP / 控制器 SSH 登入帳號與密碼（或設定 .env）",
-                        "detail": f"已備妥 {len(cmd_specs)} 道針對 {mac_colon} 的診斷指令，準備查詢 {len(targets)} 個無線目標，但尚未提供 SSH 憑證。",
+                        "detail": f"已備妥 {len(cmd_specs)} 道針對 {query_raw} 的診斷指令，準備查詢 {len(targets)} 個無線目標，但尚未提供 SSH 憑證。",
                         "recommendation": "請於上方輸入一次 AP / VC 的 SSH 帳密（勾選本分頁暫存後不需重複輸入），或在 .env 設定 AP_SSH_USERNAME / AP_SSH_PASSWORD。",
                     }
                 ],
@@ -1281,6 +1403,110 @@ class WirelessDiagService:
                 "message": "尚未設定 AP SSH 帳密，請於查詢列填入帳密後重試（或直接複製已產生的診斷 CLI 指令）。",
             }
 
+        # 若使用者輸入 IP 且本地資料庫尚未有該 IP 對應 MAC：先即時平行向無線 AP / 控制器反查 IP -> MAC
+        if q_type == "ip" and query_ip and not mac_colon:
+            ip_probe_specs = (
+                [
+                    {"cmd": f"show user-table ip {query_ip}", "category": "connection", "purpose": f"以 IP {query_ip} 反查終端 MAC"},
+                    {"cmd": "show arp", "category": "connection", "purpose": f"從 ARP 表比對 {query_ip} 對應之 MAC"},
+                ]
+                if norm_profile == "controller"
+                else [
+                    {"cmd": "show clients", "category": "connection", "purpose": f"從即時無線連線表以 IP {query_ip} 反查終端 MAC"},
+                    {"cmd": "show arp", "category": "connection", "purpose": f"從 AP ARP 表比對 {query_ip} 對應之 MAC"},
+                ]
+            )
+
+            def _probe_ip(t_id: str, t_ip: str) -> dict[str, Any]:
+                try:
+                    c_out = self._run_structured_ssh(
+                        host=t_ip,
+                        port=port,
+                        username=ssh_user,
+                        password=ssh_pass,
+                        command_specs=ip_probe_specs,
+                        timeout=10.0,
+                    )
+                    found_mac = None
+                    for c in c_out:
+                        c["matched_lines"] = [
+                            ln.strip() for ln in (c["output"] or "").splitlines() if query_ip in ln
+                        ]
+                        if not found_mac:
+                            found_mac = extract_mac_for_ip(query_ip, c["output"])
+                    return {"ap_id": t_id, "ap_ip": t_ip, "status": "ok", "error": None, "found_mac": found_mac, "commands": c_out}
+                except Exception as exc:
+                    return {"ap_id": t_id, "ap_ip": t_ip, "status": "error", "error": str(exc), "found_mac": None, "commands": []}
+
+            probe_results: list[dict[str, Any]] = []
+            with ThreadPoolExecutor(max_workers=min(6, max(1, len(targets)))) as pool:
+                futs = [pool.submit(_probe_ip, tid, tip) for tid, tip in targets]
+                for f in as_completed(futs):
+                    probe_results.append(f.result())
+
+            for pr in probe_results:
+                if pr.get("found_mac"):
+                    mac_colon = pr["found_mac"]
+                    resolution_source = f"wireless_live ({pr['ap_id']})"
+                    break
+
+            if not mac_colon:
+                reach_p = sum(1 for pr in probe_results if pr["status"] == "ok")
+                return {
+                    "mode": "production",
+                    "query_input": query_raw,
+                    "query_type": q_type,
+                    "resolved_from_ip": query_ip,
+                    "resolution_source": None,
+                    "mac_address": None,
+                    "cli_profile": norm_profile,
+                    "focus": focus,
+                    "scope": norm_scope,
+                    "commands_template": cmd_specs,
+                    "queried_targets_count": len(targets),
+                    "reachable_targets_count": reach_p,
+                    "needs_credentials": False,
+                    "summary": {
+                        "associated": False,
+                        "current_ap": None,
+                        "ap_switch_count": 0,
+                        "unique_aps_touched": 0,
+                        "is_ping_pong": False,
+                        "disconnect_count": 0,
+                        "event_count": 0,
+                    },
+                    "association": None,
+                    "local_asset": None,
+                    "roaming_path": [],
+                    "timeline": [],
+                    "diagnostics": [
+                        {
+                            "severity": "warning",
+                            "code": "IP_MAC_NOT_FOUND",
+                            "title": f"無法在已連線的無線 AP / 控制器上找到 IP {query_ip} 對應之 MAC",
+                            "detail": f"已查詢 {reach_p}/{len(targets)} 台目標之即時終端表與 ARP 表，皆無 {query_ip} 的在線紀錄（可能終端已斷線、DHCP 租約變更、或該 IP 屬於有線裝置）。",
+                            "recommendation": "若要追查離線前的漫遊與斷線紀錄（auth-tracebuf / trail-info 僅以 MAC 索引），請從 DHCP 伺服器或終端本機取得 MAC Address 後直接輸入查詢。",
+                        }
+                    ],
+                    "per_ap_results": [
+                        {
+                            "ap_id": pr["ap_id"],
+                            "ap_ip": pr["ap_ip"],
+                            "status": pr["status"],
+                            "error": pr["error"],
+                            "matched_client": False,
+                            "commands": pr["commands"],
+                        }
+                        for pr in probe_results
+                    ],
+                    "queried_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "message": f"已向 {reach_p}/{len(targets)} 台無線設備反查 IP {query_ip}，但目前查無在線終端紀錄（請改用 MAC 追查歷史斷線紀錄）。",
+                }
+
+            # 成功由即時 AP/控制器反查到 MAC，重建完整診斷指令組並進入全套追蹤！
+            cmd_specs = build_diagnostic_commands(mac_colon, cli_profile=norm_profile, focus=focus, ip_address=query_ip)
+
+        assert mac_colon is not None
         variants = mac_variants(mac_colon)
 
         def _query_one(t_id: str, t_ip: str) -> dict[str, Any]:
@@ -1293,8 +1519,9 @@ class WirelessDiagService:
                     command_specs=cmd_specs,
                     timeout=10.0,
                 )
+                filter_tokens = variants + ([query_ip] if query_ip else [])
                 for c in cmd_out:
-                    c["matched_lines"] = self._filter_mac_lines(c["output"], variants)
+                    c["matched_lines"] = self._filter_mac_lines(c["output"], filter_tokens)
                 assoc = self._parse_association_from_outputs(mac_colon, t_id, t_ip, cmd_out)
                 evs = self._parse_events_from_outputs(mac_colon, t_id, t_ip, cmd_out)
                 return {
@@ -1351,6 +1578,8 @@ class WirelessDiagService:
                 a_info["switch_port"] = meta.get("parent_port") or ""
                 if not a_info.get("vlan") and meta.get("vlan"):
                     a_info["vlan"] = meta["vlan"]
+                if not a_info.get("client_ip") and query_ip:
+                    a_info["client_ip"] = query_ip
                 association = a_info
             timeline.extend(r["events"])
             per_ap_results.append(
@@ -1369,17 +1598,22 @@ class WirelessDiagService:
             mac_colon, association, timeline, ap_meta_map
         )
 
+        ip_note = f"（由 IP {query_ip} 反查）" if query_ip else ""
         self.discovery.log_audit(
             "wireless_client_trace",
             operator,
             mac_colon,
-            f"MAC 無線連線追蹤 {mac_colon}（查詢 {reachable_count}/{len(targets)} 台目標，"
+            f"無線終端連線追蹤 {mac_colon}{ip_note}（查詢 {reachable_count}/{len(targets)} 台目標，"
             f"目前 AP={summary['current_ap'] or '未在線'}，跨 AP 切換 {summary['ap_switch_count']} 次，斷線事件 {summary['disconnect_count']} 筆）",
             "warning" if (summary["is_ping_pong"] or summary["disconnect_count"] > 0) else "info",
         )
 
         return {
             "mode": "production",
+            "query_input": query_raw,
+            "query_type": q_type,
+            "resolved_from_ip": query_ip,
+            "resolution_source": resolution_source,
             "mac_address": mac_colon,
             "cli_profile": norm_profile,
             "focus": focus,
@@ -1397,7 +1631,7 @@ class WirelessDiagService:
             "per_ap_results": per_ap_results,
             "queried_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "message": (
-                f"完成查詢 {reachable_count}/{len(targets)} 台無線設備："
+                f"完成查詢 {reachable_count}/{len(targets)} 台無線設備{ip_note}："
                 + (
                     f"目前連於 {summary['current_ap']}，偵測到 {summary['ap_switch_count']} 次跨 AP 切換、{summary['disconnect_count']} 筆斷線事件"
                     if summary["associated"]

@@ -168,7 +168,8 @@ class ApSshExecRequest(BaseModel):
 
 
 class WirelessClientTraceRequest(BaseModel):
-    mac_address: str = Field(..., min_length=12, description="欲查詢之終端設備 MAC Address（支援冒號、連字號、點分或無分隔）")
+    mac_address: Optional[str] = Field(default=None, description="欲查詢之終端設備 MAC Address 或 IPv4 位址")
+    query: Optional[str] = Field(default=None, description="同 mac_address，支援輸入 MAC Address 或 IPv4 位址")
     scope: str = Field(default="all_aps", description="all_aps | floor | controller | single_ap")
     floor: Optional[str] = Field(default=None, description="指定樓層 / 區域（scope=floor 時生效）")
     ap_id: Optional[str] = Field(default=None, description="指定單台 AP ID（scope=single_ap 時生效）")

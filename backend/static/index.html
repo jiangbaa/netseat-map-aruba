@@ -6,7 +6,7 @@
   <title>NetSeat Map — 企業網路座位與 L2/L3 實體拓撲系統</title>
   <meta name="description" content="將實體座位空間平面圖與底層 L2/L3 網路拓撲雙向綁定的互動式網管維運系統。" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='8' fill='%232563eb'/%3E%3Ctext x='18' y='24' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='800' font-size='16'%3ENS%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="css/app.css?v=20261224a" />
+  <link rel="stylesheet" href="css/app.css?v=20261224b" />
 </head>
 <body>
   <header class="topbar">
@@ -302,15 +302,16 @@
     <section id="view-aps" class="view-pane">
       <div class="summary-row" id="apSummaryRow"></div>
 
-      <!-- 0. 終端 MAC 無線連線、訊號與跨 AP 漫遊 / 斷線一鍵診斷 -->
+      <!-- 0. 終端 MAC / IP 無線連線、訊號與跨 AP 漫遊 / 斷線一鍵診斷 -->
       <div class="card" style="margin-bottom:14px;">
         <div class="card-header">
           <div>
-            <h2 class="card-title">📡 終端 MAC 無線連線與跨 AP 漫遊 / 斷線一鍵診斷</h2>
-            <div style="font-size:11.5px;color:var(--text-muted);">輸入終端設備 MAC Address，自動向控制器 / Virtual Controller 或全體納管 AP 平行下達查詢指令，免去手動挑 AP 與逐條輸入 CLI；自動解析目前 AP、訊號 (RSSI/SNR)、重試率、跨 AP 乒乓漫遊與斷線 Reason Code</div>
+            <h2 class="card-title">📡 終端 MAC / IP 無線連線與跨 AP 漫遊 / 斷線一鍵診斷</h2>
+            <div style="font-size:11.5px;color:var(--text-muted);">輸入終端設備 <strong>MAC Address 或 IP 位址</strong>（輸入 IP 會自動向 AP/控制器反查 MAC），免去手動挑 AP 與逐條輸入 CLI；自動解析目前 AP、訊號 (RSSI/SNR)、重試率、跨 AP 乒乓漫遊與斷線 Reason Code</div>
           </div>
           <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;" id="macTraceDemoChips">
             <span style="font-size:11px;color:var(--text-muted);">快速測試：</span>
+            <button class="btn btn-sm" data-mac-sample="10.0.60.142" title="透過 IP 自動反查 MAC 並偵測乒乓漫遊">🌐 IP 查詢範例</button>
             <button class="btn btn-sm" data-mac-sample="aa:bb:cc:11:22:01" title="乒乓漫遊 + Reason 8/34 範例">🔀 乒乓漫遊範例</button>
             <button class="btn btn-sm" data-mac-sample="aa:bb:cc:11:22:02" title="弱訊號 -78dBm + 高重試斷線範例">📉 弱訊號斷線範例</button>
             <button class="btn btn-sm" data-mac-sample="aa:bb:cc:11:22:03" title="5GHz 穩定連線範例">✅ 穩定連線範例</button>
@@ -318,9 +319,9 @@
         </div>
         <div class="mac-trace-bar">
           <div class="mac-trace-row">
-            <div style="flex:1.4;min-width:220px;">
-              <label class="mac-trace-lbl" for="macTraceInput">終端 MAC Address（支援 : / - / . 或純 12 碼）</label>
-              <input id="macTraceInput" type="text" class="mono" placeholder="例如: aa:bb:cc:11:22:01 或 aabb.cc11.2201" />
+            <div style="flex:1.4;min-width:230px;">
+              <label class="mac-trace-lbl" for="macTraceInput">終端 MAC Address 或 IP 位址（輸入 IP 自動反查 MAC）</label>
+              <input id="macTraceInput" type="text" class="mono" placeholder="例如: 10.0.60.142 或 aa:bb:cc:11:22:01" />
             </div>
             <div style="flex:1;min-width:170px;">
               <label class="mac-trace-lbl" for="macTraceScope">查詢目標範圍（免逐台挑 AP）</label>
@@ -678,7 +679,7 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/demo-mock.js?v=20261224a"></script>
-  <script src="js/app.js?v=20261224a"></script>
+  <script src="js/demo-mock.js?v=20261224b"></script>
+  <script src="js/app.js?v=20261224b"></script>
 </body>
 </html>
