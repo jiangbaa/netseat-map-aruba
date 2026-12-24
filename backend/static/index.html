@@ -6,7 +6,7 @@
   <title>NetSeat Map — 企業網路座位與 L2/L3 實體拓撲系統</title>
   <meta name="description" content="將實體座位空間平面圖與底層 L2/L3 網路拓撲雙向綁定的互動式網管維運系統。" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='8' fill='%232563eb'/%3E%3Ctext x='18' y='24' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='800' font-size='16'%3ENS%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="css/app.css?v=20261221b" />
+  <link rel="stylesheet" href="css/app.css?v=20261224a" />
 </head>
 <body>
   <header class="topbar">
@@ -301,6 +301,83 @@
     <!-- ==================== 模組 7：無線 AP 監控清單 & 架構圖 ==================== -->
     <section id="view-aps" class="view-pane">
       <div class="summary-row" id="apSummaryRow"></div>
+
+      <!-- 0. 終端 MAC 無線連線、訊號與跨 AP 漫遊 / 斷線一鍵診斷 -->
+      <div class="card" style="margin-bottom:14px;">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">📡 終端 MAC 無線連線與跨 AP 漫遊 / 斷線一鍵診斷</h2>
+            <div style="font-size:11.5px;color:var(--text-muted);">輸入終端設備 MAC Address，自動向控制器 / Virtual Controller 或全體納管 AP 平行下達查詢指令，免去手動挑 AP 與逐條輸入 CLI；自動解析目前 AP、訊號 (RSSI/SNR)、重試率、跨 AP 乒乓漫遊與斷線 Reason Code</div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;" id="macTraceDemoChips">
+            <span style="font-size:11px;color:var(--text-muted);">快速測試：</span>
+            <button class="btn btn-sm" data-mac-sample="aa:bb:cc:11:22:01" title="乒乓漫遊 + Reason 8/34 範例">🔀 乒乓漫遊範例</button>
+            <button class="btn btn-sm" data-mac-sample="aa:bb:cc:11:22:02" title="弱訊號 -78dBm + 高重試斷線範例">📉 弱訊號斷線範例</button>
+            <button class="btn btn-sm" data-mac-sample="aa:bb:cc:11:22:03" title="5GHz 穩定連線範例">✅ 穩定連線範例</button>
+          </div>
+        </div>
+        <div class="mac-trace-bar">
+          <div class="mac-trace-row">
+            <div style="flex:1.4;min-width:220px;">
+              <label class="mac-trace-lbl" for="macTraceInput">終端 MAC Address（支援 : / - / . 或純 12 碼）</label>
+              <input id="macTraceInput" type="text" class="mono" placeholder="例如: aa:bb:cc:11:22:01 或 aabb.cc11.2201" />
+            </div>
+            <div style="flex:1;min-width:170px;">
+              <label class="mac-trace-lbl" for="macTraceScope">查詢目標範圍（免逐台挑 AP）</label>
+              <select id="macTraceScope">
+                <option value="all_aps">全體納管 AP 自動平行追蹤（跨 AP 漫遊推薦）</option>
+                <option value="floor">指定樓層 / 區域 AP 平行追蹤</option>
+                <option value="controller">單一控制器 / Virtual Controller IP</option>
+                <option value="single_ap">指定單台 AP</option>
+              </select>
+            </div>
+            <div id="macTraceFloorWrap" style="min-width:130px;display:none;">
+              <label class="mac-trace-lbl" for="macTraceFloor">樓層 / 區域</label>
+              <select id="macTraceFloor"><option value="all">全部區域</option></select>
+            </div>
+            <div id="macTraceApWrap" style="min-width:150px;display:none;">
+              <label class="mac-trace-lbl" for="macTraceApSelect">指定 AP</label>
+              <select id="macTraceApSelect"></select>
+            </div>
+            <div id="macTraceCtrlWrap" style="min-width:165px;display:none;">
+              <label class="mac-trace-lbl" for="macTraceControllerIp">控制器 / VC IP</label>
+              <input id="macTraceControllerIp" type="text" class="mono" placeholder="例如: 10.0.60.10" />
+            </div>
+            <div style="min-width:155px;">
+              <label class="mac-trace-lbl" for="macTraceProfile">自動指令集（CLI 類型）</label>
+              <select id="macTraceProfile">
+                <option value="instant">Instant AP / Virtual Controller</option>
+                <option value="controller">Mobility Controller (AOS)</option>
+              </select>
+            </div>
+            <div style="min-width:145px;">
+              <label class="mac-trace-lbl" for="macTraceFocus">診斷重點</label>
+              <select id="macTraceFocus">
+                <option value="all">完整（訊號+漫遊+斷線）</option>
+                <option value="roaming">跨 AP 漫遊與斷線</option>
+                <option value="signal">訊號品質與重試率</option>
+                <option value="disconnect">僅查斷線與日誌</option>
+              </select>
+            </div>
+            <div style="display:flex;gap:6px;align-items:flex-end;flex-wrap:wrap;">
+              <button id="btnRunMacTrace" class="btn btn-primary">🔍 一鍵自動查詢</button>
+              <button id="btnPreviewMacCmds" class="btn" title="預覽或一鍵複製自動產生的查詢指令">📋 查詢指令</button>
+              <button id="btnToggleMacSshCreds" class="btn" title="設定此次連線用之 AP/控制器 SSH 帳密（留空則用 .env）">🔑 SSH 帳密</button>
+            </div>
+          </div>
+
+          <div id="macTraceCredsRow" class="mac-trace-creds" style="display:none;">
+            <span style="font-weight:700;color:var(--primary);font-size:12px;">🔑 AP / 控制器 SSH 登入設定（留空則沿用伺服器 .env 預設帳密）：</span>
+            <input id="macTraceSshUser" type="text" placeholder="帳號（例如 admin）" autocomplete="username" style="width:140px;" />
+            <input id="macTraceSshPass" type="password" placeholder="密碼" autocomplete="current-password" style="width:150px;" />
+            <input id="macTraceSshPort" type="number" value="22" min="1" max="65535" style="width:76px;" title="SSH Port" />
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text-muted);cursor:pointer;">
+              <input id="macTraceRememberCreds" type="checkbox" checked /> 暫存於本分頁（與單台 AP 登入共用）
+            </label>
+          </div>
+        </div>
+        <div id="macTraceResultWrap" style="padding:12px 14px;display:none;"></div>
+      </div>
 
       <!-- A. 無線 AP 實體連線架構圖 -->
       <div class="card" style="margin-bottom:14px;">
@@ -601,7 +678,7 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="js/demo-mock.js?v=20261221b"></script>
-  <script src="js/app.js?v=20261221b"></script>
+  <script src="js/demo-mock.js?v=20261224a"></script>
+  <script src="js/app.js?v=20261224a"></script>
 </body>
 </html>

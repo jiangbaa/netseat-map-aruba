@@ -2351,6 +2351,128 @@ function initEvents() {
       showToast(`SSH 執行失敗：${err.message}`);
     }
   });
+
+  // Module 7B: Wireless Client MAC Trace & Roaming/Disconnect Diagnostics
+  const macScopeEl = document.getElementById('macTraceScope');
+  const syncMacScopeInputs = () => {
+    const v = macScopeEl ? macScopeEl.value : 'all_aps';
+    const flW = document.getElementById('macTraceFloorWrap');
+    const apW = document.getElementById('macTraceApWrap');
+    const ctW = document.getElementById('macTraceCtrlWrap');
+    if (flW) flW.style.display = v === 'floor' ? 'block' : 'none';
+    if (apW) apW.style.display = v === 'single_ap' ? 'block' : 'none';
+    if (ctW) ctW.style.display = v === 'controller' ? 'block' : 'none';
+  };
+  if (macScopeEl) macScopeEl.onchange = syncMacScopeInputs;
+  syncMacScopeInputs();
+
+  const btnToggleCreds = document.getElementById('btnToggleMacSshCreds');
+  if (btnToggleCreds) {
+    btnToggleCreds.onclick = () => {
+      const row = document.getElementById('macTraceCredsRow');
+      const show = row.style.display === 'none';
+      row.style.display = show ? 'flex' : 'none';
+      if (show) {
+        const saved = getApSshCreds();
+        if (!document.getElementById('macTraceSshUser').value && saved.username) {
+          document.getElementById('macTraceSshUser').value = saved.username;
+        }
+        if (!document.getElementById('macTraceSshPass').value && saved.password) {
+          document.getElementById('macTraceSshPass').value = saved.password;
+        }
+        if (saved.port) document.getElementById('macTraceSshPort').value = saved.port;
+      }
+    };
+  }
+
+  const runMacTrace = async () => {
+    const macVal = document.getElementById('macTraceInput').value.trim();
+    if (!macVal) {
+      showToast('請輸入欲查詢的終端 MAC Address（例如 aa:bb:cc:11:22:01）');
+      document.getElementById('macTraceInput').focus();
+      return;
+    }
+    const scope = document.getElementById('macTraceScope').value;
+    const floor = document.getElementById('macTraceFloor').value;
+    const apId = document.getElementById('macTraceApSelect').value;
+    const controllerHost = document.getElementById('macTraceControllerIp').value.trim() || null;
+    const cliProfile = document.getElementById('macTraceProfile').value;
+    const focus = document.getElementById('macTraceFocus').value;
+
+    const saved = getApSshCreds();
+    const inputUser = document.getElementById('macTraceSshUser').value.trim();
+    const inputPass = document.getElementById('macTraceSshPass').value;
+    const inputPort = Number(document.getElementById('macTraceSshPort').value) || saved.port || 22;
+    const username = inputUser || saved.username || null;
+    const password = inputPass || saved.password || null;
+
+    if (document.getElementById('macTraceRememberCreds')?.checked && inputUser && inputPass) {
+      sessionStorage.setItem('netseat_ap_ssh_session', JSON.stringify({ username: inputUser, password: inputPass, port: inputPort }));
+    }
+
+    const wrap = document.getElementById('macTraceResultWrap');
+    wrap.style.display = 'block';
+    wrap.innerHTML = `<div style="padding:14px;border-radius:8px;background:#eff6ff;border:1px solid #bfdbfe;color:#1e40af;font-size:12.5px;">
+      ⏳ 正在自動連線無線 AP / 控制器並執行診斷指令集（查詢 MAC：<strong class="mono">${esc(macVal)}</strong>）...請稍候數秒
+    </div>`;
+
+    try {
+      const res = await api('/api/aps/client-trace', {
+        method: 'POST',
+        body: JSON.stringify({
+          mac_address: macVal,
+          scope,
+          floor: scope === 'floor' ? floor : null,
+          ap_id: scope === 'single_ap' ? apId : null,
+          controller_host: controllerHost,
+          cli_profile: cliProfile,
+          focus,
+          port: inputPort,
+          username,
+          password,
+          operator: 'it-admin',
+        }),
+      });
+      state.lastMacTrace = res;
+      if (res.needs_credentials && !useStaticMock) {
+        document.getElementById('macTraceCredsRow').style.display = 'flex';
+      }
+      renderMacTraceResult(res);
+      showToast(res.message || 'MAC 無線連線診斷完成');
+    } catch (err) {
+      wrap.innerHTML = `<div class="diag-card sev-critical"><strong>❌ 查詢失敗：</strong>${esc(err.message)}</div>`;
+      showToast(`MAC 查詢失敗：${err.message}`);
+    }
+  };
+
+  const btnRunMac = document.getElementById('btnRunMacTrace');
+  if (btnRunMac) btnRunMac.onclick = runMacTrace;
+  const macInput = document.getElementById('macTraceInput');
+  if (macInput) {
+    macInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') runMacTrace(); });
+  }
+
+  const btnPreviewCmds = document.getElementById('btnPreviewMacCmds');
+  if (btnPreviewCmds) {
+    btnPreviewCmds.onclick = async () => {
+      const macVal = document.getElementById('macTraceInput').value.trim() || 'aa:bb:cc:11:22:01';
+      const cliProfile = document.getElementById('macTraceProfile').value;
+      const focus = document.getElementById('macTraceFocus').value;
+      try {
+        const res = await api(`/api/aps/client-trace/commands?mac=${encodeURIComponent(macVal)}&cli_profile=${encodeURIComponent(cliProfile)}&focus=${encodeURIComponent(focus)}`);
+        renderMacCmdPreview(res);
+      } catch (err) {
+        showToast(`指令預覽失敗：${err.message}`);
+      }
+    };
+  }
+
+  document.querySelectorAll('[data-mac-sample]').forEach(btn => {
+    btn.onclick = () => {
+      document.getElementById('macTraceInput').value = btn.dataset.macSample;
+      runMacTrace();
+    };
+  });
 }
 
 /* ============================================================================
@@ -2726,6 +2848,26 @@ function renderApsView() {
   flSel.innerHTML = `<option value="all">全部樓層/區域 (${apFloors.length})</option>` +
     apFloors.map(fl => `<option value="${esc(fl)}" ${fl === prevFl ? 'selected' : ''}>${esc(fl)}</option>`).join('');
 
+  // Sync MAC wireless trace scope dropdowns & demo chips
+  const traceFlSel = document.getElementById('macTraceFloor');
+  if (traceFlSel) {
+    const prevTfl = traceFlSel.value || 'all';
+    traceFlSel.innerHTML = `<option value="all">全部區域 (${apFloors.length})</option>` +
+      apFloors.map(fl => `<option value="${esc(fl)}" ${fl === prevTfl ? 'selected' : ''}>${esc(fl)}</option>`).join('');
+  }
+  const traceApSel = document.getElementById('macTraceApSelect');
+  if (traceApSel) {
+    const prevTap = traceApSel.value || '';
+    traceApSel.innerHTML = apsData.items.length
+      ? apsData.items.map(a => `<option value="${esc(a.ap_id)}" ${a.ap_id === prevTap ? 'selected' : ''}>${esc(a.ap_id)} (${esc(a.mgmt_ip || '0.0.0.0')})</option>`).join('')
+      : '<option value="">尚無 AP</option>';
+  }
+  const demoChipsEl = document.getElementById('macTraceDemoChips');
+  if (demoChipsEl) {
+    const isProdLive = !useStaticMock && state.health && state.health.discovery_mode === 'production';
+    demoChipsEl.style.display = isProdLive ? 'none' : 'flex';
+  }
+
   const fFloor = flSel.value;
   const fStatus = document.getElementById('apStatusFilter').value;
   const q = document.getElementById('apSearchInput').value.trim().toLowerCase();
@@ -2917,6 +3059,282 @@ function renderApsView() {
       } catch (err) { showToast(`刪除失敗：${err.message}`); }
     };
   });
+}
+
+function renderMacCmdPreview(data) {
+  const wrap = document.getElementById('macTraceResultWrap');
+  if (!wrap || !data) return;
+  const cmds = data.commands || [];
+  const plainBundle = cmds.map(c => c.cmd).join('\n');
+  wrap.style.display = 'block';
+  wrap.innerHTML = `
+    <div class="cli-cmd-card">
+      <div class="cli-cmd-head">
+        <strong style="color:#38bdf8;">📋 自動產生之無線查詢指令組（MAC: ${esc(data.mac_address)} · ${data.cli_profile === 'controller' ? 'Mobility Controller AOS' : 'Instant AP / Virtual Controller'}）</strong>
+        <div style="display:flex;gap:6px;">
+          <button id="btnCopyMacCmds" class="btn btn-sm btn-primary">📄 一鍵複製全部指令</button>
+          <button id="btnCloseMacTrace" class="btn btn-sm">✕ 關閉</button>
+        </div>
+      </div>
+      <div style="padding:10px 12px;display:flex;flex-direction:column;gap:6px;background:#0f172a;">
+        ${cmds.map((c, idx) => `
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;padding:6px 9px;border-radius:6px;background:#1e293b;border:1px solid #334155;">
+            <span class="mono" style="color:#bef264;font-weight:700;">${idx + 1}. ${esc(c.cmd)}</span>
+            <span style="font-size:11.5px;color:#94a3b8;">${esc(c.purpose)}</span>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `;
+  const btnCopy = document.getElementById('btnCopyMacCmds');
+  if (btnCopy) {
+    btnCopy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(plainBundle);
+        showToast(`已複製 ${cmds.length} 道無線診斷指令至剪貼簿`);
+      } catch {
+        showToast('瀏覽器限制自動複製，請手動選取上方指令');
+      }
+    };
+  }
+  const btnClose = document.getElementById('btnCloseMacTrace');
+  if (btnClose) btnClose.onclick = () => { wrap.style.display = 'none'; };
+}
+
+function renderMacTraceResult(res) {
+  const wrap = document.getElementById('macTraceResultWrap');
+  if (!wrap || !res) return;
+  wrap.style.display = 'block';
+
+  const sum = res.summary || {};
+  const assoc = res.association || null;
+  const asset = res.local_asset || null;
+  const diags = res.diagnostics || [];
+  const path = res.roaming_path || [];
+  const timeline = res.timeline || [];
+  const perAp = res.per_ap_results || [];
+  const cmdTpl = res.commands_template || [];
+  const plainBundle = cmdTpl.map(c => c.cmd).join('\n');
+
+  const signalPct = (rssi, snr) => {
+    if (rssi !== null && rssi !== undefined) return Math.max(8, Math.min(100, Math.round(((rssi + 95) / 55) * 100)));
+    if (snr !== null && snr !== undefined) return Math.max(8, Math.min(100, Math.round((snr / 45) * 100)));
+    return 0;
+  };
+  const signalColor = (q) => ({ excellent: '#16a34a', good: '#22c55e', fair: '#d97706', poor: '#dc2626' }[q] || '#64748b');
+
+  const assocHtml = assoc ? `
+    <div class="mac-assoc-grid">
+      <div class="mac-stat-card">
+        <div class="mac-stat-k">目前所屬無線 AP</div>
+        <div class="mac-stat-v mono" style="color:var(--primary);">${esc(assoc.ap_id)}</div>
+        <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">
+          ${esc(assoc.ap_ip || '')}${assoc.floor ? ` · ${esc(assoc.floor)}` : ''}
+          ${assoc.switch_id ? `<br/><span class="mono">${esc(assoc.switch_id)}:${esc(assoc.switch_port || '')}</span>` : ''}
+        </div>
+      </div>
+      <div class="mac-stat-card">
+        <div class="mac-stat-k">訊號強度（RSSI / SNR）</div>
+        <div class="mac-stat-v mono" style="color:${signalColor(assoc.signal_quality)};">
+          ${assoc.rssi_dbm !== null && assoc.rssi_dbm !== undefined ? `${assoc.rssi_dbm} dBm` : '—'}
+          <span style="font-size:12px;font-weight:700;">/ SNR ${assoc.snr_db ?? '—'} dB</span>
+        </div>
+        <div style="font-size:11px;font-weight:700;color:${signalColor(assoc.signal_quality)};">${esc(assoc.signal_label || '未知')}</div>
+        <div class="signal-meter"><div class="signal-meter-fill" style="width:${signalPct(assoc.rssi_dbm, assoc.snr_db)}%;background:${signalColor(assoc.signal_quality)};"></div></div>
+      </div>
+      <div class="mac-stat-card">
+        <div class="mac-stat-k">SSID / 頻段 / 頻道</div>
+        <div class="mac-stat-v">${esc(assoc.ssid || '—')}</div>
+        <div class="mono" style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">
+          ${esc(assoc.band || '—')} · Ch ${esc(assoc.channel || '—')} · VLAN ${assoc.vlan ?? '—'}
+        </div>
+      </div>
+      <div class="mac-stat-card">
+        <div class="mac-stat-k">連線速率 &amp; 重試率</div>
+        <div class="mac-stat-v mono">
+          ${assoc.tx_rate_mbps != null ? `${assoc.tx_rate_mbps}M` : '—'}
+          <span style="font-size:12px;color:var(--text-muted);">/ Rx ${assoc.rx_rate_mbps != null ? `${assoc.rx_rate_mbps}M` : '—'}</span>
+        </div>
+        <div style="font-size:11.5px;margin-top:2px;font-weight:700;color:${(assoc.retry_pct || 0) >= 20 ? 'var(--err)' : 'var(--ok)'};">
+          重試率：${assoc.retry_pct != null ? `${assoc.retry_pct}%` : '—'} · 連線 ${esc(assoc.uptime || '—')}
+        </div>
+      </div>
+      <div class="mac-stat-card">
+        <div class="mac-stat-k">終端 IP / 跨 AP 切換</div>
+        <div class="mac-stat-v mono">${esc(assoc.client_ip || asset?.ip_address || '—')}</div>
+        <div style="font-size:11.5px;margin-top:2px;color:${sum.is_ping_pong ? 'var(--err)' : 'var(--text-muted)'};font-weight:${sum.is_ping_pong ? '700' : '500'};">
+          跨 AP 切換 ${sum.ap_switch_count || 0} 次 · 斷線 ${sum.disconnect_count || 0} 筆
+        </div>
+      </div>
+      ${asset ? `
+        <div class="mac-stat-card">
+          <div class="mac-stat-k">對應使用者 / 座位</div>
+          <div class="mac-stat-v" style="font-size:14px;">${esc(asset.emp_name || asset.hostname || '—')}</div>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">
+            ${esc(asset.dept || '')}${asset.seat_id ? ` · ${esc(asset.floor || '')} ${esc(asset.seat_id)}` : ''}
+          </div>
+        </div>
+      ` : ''}
+    </div>
+  ` : '';
+
+  const diagHtml = diags.length ? `
+    <div class="diag-list">
+      ${diags.map(d => `
+        <div class="diag-card sev-${esc(d.severity || 'warning')}">
+          <div style="font-weight:800;margin-bottom:3px;">
+            ${d.severity === 'critical' ? '🚨' : d.severity === 'ok' ? '✅' : '⚠️'} ${esc(d.title)}
+          </div>
+          <div style="margin-bottom:4px;">${esc(d.detail)}</div>
+          <div style="font-size:12px;opacity:0.95;"><strong>建議處置：</strong>${esc(d.recommendation)}</div>
+        </div>
+      `).join('')}
+    </div>
+  ` : '';
+
+  const roamFlowHtml = path.length ? `
+    <div style="margin-bottom:12px;">
+      <div style="font-size:12px;font-weight:700;color:var(--text-muted);margin-bottom:6px;">
+        🔀 跨 AP 漫遊與切換路徑（共歷經 ${sum.unique_aps_touched || path.length} 顆 AP，切換 ${sum.ap_switch_count || 0} 次${sum.is_ping_pong ? ' · ⚠️ 乒乓漫遊' : ''}）
+      </div>
+      <div class="roam-flow">
+        ${path.map((hop, idx) => `
+          ${idx > 0 ? '<span class="roam-arrow">➜</span>' : ''}
+          <div class="roam-hop hop-${esc(hop.event_type)}">
+            <div style="display:flex;justify-content:space-between;gap:6px;align-items:center;">
+              <strong class="mono">${esc(hop.ap_id)}</strong>
+              <span class="mono" style="font-size:10px;color:var(--text-muted);">${esc(hop.timestamp)}</span>
+            </div>
+            <div style="font-size:11px;color:var(--text-muted);">${esc(hop.event_label || hop.event_type)}</div>
+            <div class="mono" style="font-size:10.5px;color:${hop.rssi_dbm != null && hop.rssi_dbm <= -74 ? '#dc2626' : '#0f766e'};">
+              ${hop.rssi_dbm != null ? `${hop.rssi_dbm}dBm` : ''}${hop.snr_db != null ? ` / SNR ${hop.snr_db}` : ''}${hop.reason_code != null ? ` · R${hop.reason_code}` : ''}
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  ` : '';
+
+  const timelineHtml = timeline.length ? `
+    <div style="margin-bottom:12px;">
+      <div style="font-size:12px;font-weight:700;color:var(--text-muted);margin-bottom:6px;">
+        📜 無線漫遊 / 斷線 / 驗證事件時間軸（共 ${timeline.length} 筆，已自動對照 802.11 Reason Code）
+      </div>
+      <div class="table-scroll" style="max-height:260px;border:1px solid var(--border);border-radius:8px;">
+        <table>
+          <thead>
+            <tr>
+              <th>時間</th>
+              <th>AP</th>
+              <th>事件類型</th>
+              <th>訊號 (RSSI/SNR)</th>
+              <th>802.11 Reason Code 與中文原因</th>
+              <th>原始紀錄來源 / 摘要</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${timeline.map(ev => `
+              <tr>
+                <td class="mono">${esc(ev.timestamp)}</td>
+                <td class="mono"><strong>${esc(ev.ap_id)}</strong></td>
+                <td>
+                  <span class="status-chip ${ev.severity === 'critical' ? 'chip-down' : ev.severity === 'warning' ? 'chip-anomaly' : ev.severity === 'ok' ? 'chip-normal' : 'chip-info'}">
+                    ${esc(ev.event_label)}
+                  </span>
+                </td>
+                <td class="mono">${ev.rssi_dbm != null ? `${ev.rssi_dbm} dBm` : '—'}${ev.snr_db != null ? ` / ${ev.snr_db}` : ''}</td>
+                <td style="white-space:normal;min-width:220px;">
+                  ${ev.reason_code != null
+                    ? `<strong class="mono" style="color:${ev.severity === 'critical' ? 'var(--err)' : 'var(--warn)'};">Reason ${ev.reason_code}</strong> ${esc(ev.reason_text || '')}${ev.reason_hint ? `<div style="font-size:11px;color:var(--text-muted);">${esc(ev.reason_hint)}</div>` : ''}`
+                    : '<span style="color:var(--text-muted);">—</span>'}
+                </td>
+                <td class="mono" style="white-space:normal;max-width:340px;font-size:11px;color:var(--text-muted);">
+                  <span class="badge-count">${esc(ev.source)}</span> ${esc(ev.detail)}
+                </td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  ` : '';
+
+  const perApHtml = perAp.length ? `
+    <details ${perAp.some(x => x.status === 'error') || !timeline.length ? 'open' : ''}>
+      <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--primary);margin-bottom:8px;">
+        💻 檢視各 AP / 控制器自動執行之 CLI 指令與原始回傳（已查詢 ${res.reachable_targets_count}/${res.queried_targets_count} 台）
+      </summary>
+      <div style="margin-top:8px;">
+        ${perAp.map(ap => `
+          <div class="cli-cmd-card">
+            <div class="cli-cmd-head">
+              <div>
+                <strong class="mono" style="color:#38bdf8;">${esc(ap.ap_id)} (${esc(ap.ap_ip)})</strong>
+                ${ap.matched_client ? '<span class="status-chip chip-normal" style="margin-left:6px;">目前終端所在 AP</span>' : ''}
+                ${ap.status === 'error' ? `<span class="status-chip chip-down" style="margin-left:6px;">連線失敗</span>` : ''}
+              </div>
+              <span style="font-size:11px;color:#94a3b8;">執行 ${(ap.commands || []).length} 道查詢指令</span>
+            </div>
+            ${ap.status === 'error'
+              ? `<div class="cli-cmd-body" style="color:#fca5a5;">${esc(ap.error || 'SSH 連線失敗')}</div>`
+              : (ap.commands || []).map(c => `
+                  <div style="border-top:1px solid #334155;padding:7px 11px;">
+                    <div style="display:flex;justify-content:space-between;gap:8px;font-size:11.5px;margin-bottom:4px;">
+                      <span class="mono" style="color:#38bdf8;font-weight:700;">$ ${esc(c.cmd)}</span>
+                      <span style="color:#94a3b8;">${esc(c.error_msg || c.purpose || '')}</span>
+                    </div>
+                    ${c.matched_lines && c.matched_lines.length ? `
+                      <div style="font-size:11px;color:#fde68a;margin-bottom:4px;">關鍵符合行（含此 MAC）：</div>
+                      <pre class="cli-cmd-body" style="padding:5px 8px;background:#020617;border-radius:4px;margin:0 0 4px;">${esc(c.matched_lines.join('\n'))}</pre>
+                    ` : ''}
+                    <details>
+                      <summary style="cursor:pointer;font-size:11px;color:#94a3b8;">展開完整 CLI 原始輸出</summary>
+                      <pre class="cli-cmd-body" style="padding:6px 0 0;margin:0;color:#cbd5e1;">${esc(c.output || '(無輸出)')}</pre>
+                    </details>
+                  </div>
+                `).join('')}
+          </div>
+        `).join('')}
+      </div>
+    </details>
+  ` : '';
+
+  wrap.innerHTML = `
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--border);">
+      <div style="font-size:12.5px;">
+        <strong>查詢對象：</strong><span class="mono" style="color:var(--primary);font-weight:800;">${esc(res.mac_address)}</span>
+        <span class="status-chip ${sum.associated ? 'chip-normal' : 'chip-vacant'}" style="margin-left:6px;">
+          ${sum.associated ? `在線 (${esc(sum.current_ap)})` : '目前未在線'}
+        </span>
+        <span style="margin-left:8px;font-size:11.5px;color:var(--text-muted);">
+          已自動查詢 ${res.reachable_targets_count}/${res.queried_targets_count} 台無線設備 · 執行 ${cmdTpl.length} 道指令
+        </span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button id="btnCopyTraceBundle" class="btn btn-sm">📋 複製自動查詢 CLI 指令</button>
+        <button id="btnCloseMacTraceRes" class="btn btn-sm">✕ 收合結果</button>
+      </div>
+    </div>
+    ${assocHtml}
+    ${diagHtml}
+    ${roamFlowHtml}
+    ${timelineHtml}
+    ${perApHtml}
+  `;
+
+  const btnCopy = document.getElementById('btnCopyTraceBundle');
+  if (btnCopy) {
+    btnCopy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(plainBundle);
+        showToast(`已複製 ${cmdTpl.length} 道無線診斷指令至剪貼簿`);
+      } catch {
+        showToast('請改按「📋 查詢指令」手動複製');
+      }
+    };
+  }
+  const btnClose = document.getElementById('btnCloseMacTraceRes');
+  if (btnClose) btnClose.onclick = () => { wrap.style.display = 'none'; };
 }
 
 initEvents();

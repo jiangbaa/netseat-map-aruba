@@ -167,5 +167,20 @@ class ApSshExecRequest(BaseModel):
     password: Optional[str] = None
 
 
+class WirelessClientTraceRequest(BaseModel):
+    mac_address: str = Field(..., min_length=12, description="欲查詢之終端設備 MAC Address（支援冒號、連字號、點分或無分隔）")
+    scope: str = Field(default="all_aps", description="all_aps | floor | controller | single_ap")
+    floor: Optional[str] = Field(default=None, description="指定樓層 / 區域（scope=floor 時生效）")
+    ap_id: Optional[str] = Field(default=None, description="指定單台 AP ID（scope=single_ap 時生效）")
+    controller_host: Optional[str] = Field(default=None, description="指定控制器 / Virtual Controller / AP IP")
+    cli_profile: str = Field(default="instant", description="instant (Instant AP/VC) | controller (AOS Controller)")
+    focus: str = Field(default="all", description="all | roaming | signal | disconnect")
+    port: int = Field(default=22, ge=1, le=65535)
+    username: Optional[str] = None
+    password: Optional[str] = None
+    operator: str = Field(default="it-admin")
+
+
+
 
 
